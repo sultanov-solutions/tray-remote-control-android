@@ -315,7 +315,8 @@ fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
     Ok((status, body.to_vec()))
 }
 
-async fn exchange(k: &Creds, stream: Option<Box<dyn Io>>, method: &str, path: &str, body: Option<&str>) -> Result<(u16, Vec<u8>), String> {
+/// Соединение с сервером API: сокет (или готовый канал SSH) и рукопожатие TLS.
+async fn connect_tls(k: &Creds, stream: Option<Box<dyn Io>>) -> Result<tokio_rustls::client::TlsStream<Box<dyn Io>>, String> {
     let stream: Box<dyn Io> = match stream {
         Some(s) => s,
         None => match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect((k.host.as_str(), k.port))).await {
@@ -331,13 +332,24 @@ async fn exchange(k: &Creds, stream: Option<Box<dyn Io>>, method: &str, path: &s
         },
     };
     let name = ServerName::try_from(k.tls_name.clone()).map_err(|_| t("phone.kube_bad_server").to_string())?;
-    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(tls_config(k)?)).connect(name, stream).await.map_err(|e| kube::explain(&format!("tls: {e}")))?;
-    let mut req = format!("{method} {}{path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: trc-android\r\nAccept: */*\r\nConnection: close\r\n", k.prefix, k.host_header());
+    tokio_rustls::TlsConnector::from(Arc::new(tls_config(k)?)).connect(name, stream).await.map_err(|e| kube::explain(&format!("tls: {e}")))
+}
+
+/// Строка заголовка `Authorization` (с переводом строки) или пусто.
+fn auth_line(k: &Creds) -> String {
     if let Some(tok) = &k.token {
-        req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+        format!("Authorization: Bearer {tok}\r\n")
     } else if let Some((u, p)) = &k.basic {
-        req.push_str(&format!("Authorization: Basic {}\r\n", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}"))));
+        format!("Authorization: Basic {}\r\n", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}")))
+    } else {
+        String::new()
     }
+}
+
+async fn exchange(k: &Creds, stream: Option<Box<dyn Io>>, method: &str, path: &str, body: Option<&str>) -> Result<(u16, Vec<u8>), String> {
+    let mut tls = connect_tls(k, stream).await?;
+    let mut req = format!("{method} {}{path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: trc-android\r\nAccept: */*\r\nConnection: close\r\n", k.prefix, k.host_header());
+    req.push_str(&auth_line(k));
     if let Some(b) = body {
         req.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", b.len()));
     }
@@ -631,6 +643,9 @@ pub fn cluster_pod_delete(settings_text: String, cluster_id: String, kubeconfig:
     let (_, creds, via) = prepare(&settings_text, &cluster_id, &kubeconfig, context.as_deref(), &keys, default_key.as_deref(), &signer, &fingerprints)?.map_err(failed)?;
     pod_delete(&creds, via.as_deref(), &ns, &pod, &uid).map_err(failed)
 }
+
+mod exec;
+pub(crate) use exec::{pod_conn, Ev, Exec, PodConn};
 
 #[cfg(test)]
 mod tests;

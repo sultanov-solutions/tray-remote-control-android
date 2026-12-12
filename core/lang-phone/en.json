@@ -51,5 +51,8 @@
   "phone.kube_no_kubeconfig": "Import the kubeconfig of this cluster first",
   "phone.kube_insecure_with_ca": "The kubeconfig both skips the certificate check (insecure-skip-tls-verify) and gives a certificate authority: this is contradictory, remove one of them",
   "phone.kube_insecure_via": "Refused: the kubeconfig does not check the server certificate, and the token or password would go through the entry machine unprotected; fix the certificate check in the kubeconfig or sign in with a client certificate",
-  "phone.kube_pod_replaced": "The pod was already replaced by a new one - refresh the list and try again"
+  "phone.kube_pod_replaced": "The pod was already replaced by a new one - refresh the list and try again",
+  "phone.kube_exec_old": "This cluster does not support commands in pods over WebSocket (too old)",
+  "phone.kube_upload_old": "The cluster is too old to write files into a pod: it cannot close the input of a command",
+  "phone.kube_pod_unknown": "The pod {name} is not in the cluster (or its container is not): refresh the list"
 }

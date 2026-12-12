@@ -4,6 +4,7 @@
 //! настроек по id, контейнер - из свежего списка машины.
 
 use crate::actions::{find_container, session};
+use crate::kube_api::{pod_conn, Ev, PodConn};
 use crate::transport::{rt, SshError};
 use crate::{machine, phone_config, phone_lang, KeySigner, PhoneKey};
 use russh::ChannelMsg;
@@ -27,6 +28,9 @@ pub enum TermKind {
     Command { id: String },
     /// Консоль контейнера: `docker exec -it имя` с оболочкой внутри, как в трее.
     Console { container: String },
+    /// Консоль контейнера пода Kubernetes (`kubectl exec -it`, как в трее). `machine_id` вызова не используется:
+    /// машина входа берётся из кластера. `kubeconfig` - расшифрованный текст на один вызов, нигде не хранится.
+    PodConsole { cluster: String, kubeconfig: String, context: Option<String>, namespace: String, pod: String, container: String },
 }
 
 /// Приёмник вывода терминала. Зовётся из отдельного потока ядра, не из runtime: может ждать (так приложение
@@ -78,6 +82,61 @@ fn size_ok(cols: u32, rows: u32) -> bool {
     (1..=1000).contains(&cols) && (1..=1000).contains(&rows)
 }
 
+/// Доставка вывода в приложение - в своём потоке: ожидание приложения не занимает потоки runtime.
+fn deliver(sink: Arc<dyn TerminalSink>) -> Result<mpsc::Sender<Out>, SshError> {
+    let (out_tx, mut out_rx) = mpsc::channel::<Out>(BACKLOG);
+    std::thread::Builder::new().name("trc-terminal".into()).spawn(move || {
+        while let Some(o) = out_rx.blocking_recv() {
+            match o {
+                Out::Data(d) => sink.on_data(d),
+                Out::Closed(r) => return sink.on_closed(r),
+            }
+        }
+    }).map_err(|e| SshError::Failed { text: e.to_string() })?;
+    Ok(out_tx)
+}
+
+/// Консоль пода: тот же сценарий запуска, что у трея (`kube::console_script`), exec с терминалом по WebSocket.
+fn pod_console(p: PodConn, cols: u32, rows: u32, sink: Arc<dyn TerminalSink>) -> Result<Arc<Terminal>, SshError> {
+    let script = crate::kube::console_script();
+    let mut x = p.open(&["sh", "-c", &script], true).map_err(|text| SshError::Failed { text })?;
+    let (tx, mut rx) = mpsc::unbounded_channel::<In>();
+    let out_tx = deliver(sink)?;
+    rt().spawn(async move {
+        let _pod = p; // живёт, пока жив сеанс (в нём и сессия машины входа)
+        x.resize(cols, rows).await;
+        let mut exited = false;
+        let reason = loop {
+            tokio::select! {
+                ev = x.next() => match ev {
+                    Some(Ev::Stdout(d) | Ev::Stderr(d)) => {
+                        if out_tx.send(Out::Data(d)).await.is_err() {
+                            break None;
+                        }
+                    }
+                    Some(Ev::Exit(_)) => exited = true,
+                    Some(Ev::Failure(text)) => break Some(if text.is_empty() { phone_lang::t("phone.closed_no_exit").into() } else { text }),
+                    None => break Some(if exited { String::new() } else { phone_lang::t("phone.closed_no_exit").into() }),
+                },
+                cmd = rx.recv() => match cmd {
+                    Some(In::Data(d)) => {
+                        if let Err(e) = x.stdin(&d).await {
+                            break Some(e);
+                        }
+                    }
+                    Some(In::Resize(c, r)) => x.resize(c, r).await,
+                    Some(In::Close) | None => break None,
+                },
+            }
+        };
+        x.close().await;
+        if let Some(r) = reason {
+            let _ = out_tx.send(Out::Closed(r)).await;
+        }
+    });
+    Ok(Arc::new(Terminal { tx }))
+}
+
 /// Открывает терминал на машине. Вход блокирующий (как `poll`): звать не из главного потока. Ключ хоста
 /// и ошибки входа - как у `poll`: неизвестный или изменившийся ключ приходит ошибкой, прочее - `Failed`.
 #[uniffi::export]
@@ -86,6 +145,10 @@ pub fn terminal_open(settings_text: String, machine_id: String, kind: TermKind, 
     let failed = |text: String| SshError::Failed { text };
     if !size_ok(cols, rows) {
         return Err(failed(phone_lang::t("phone.bad_terminal_size").into()));
+    }
+    if let TermKind::PodConsole { cluster, kubeconfig, context, namespace, pod, container } = &kind {
+        let p = pod_conn(&settings_text, cluster, kubeconfig, context.as_deref(), namespace, pod, container, &keys, default_key.as_deref(), &signer, &fingerprints)?;
+        return pod_console(p, cols, rows, sink);
     }
     let cfg = phone_config(&settings_text);
     let m = machine(&cfg, &machine_id)?;
@@ -96,6 +159,7 @@ pub fn terminal_open(settings_text: String, machine_id: String, kind: TermKind, 
             Some(c) => c.run.clone(),
             None => return Err(failed(crate::ptr!("phone.no_command", id = id))),
         },
+        TermKind::PodConsole { .. } => unreachable!("обработан выше"),
         TermKind::Console { container } => {
             if !m.docker {
                 return Err(failed(phone_lang::t("phone.docker_off").into()));
@@ -117,16 +181,7 @@ pub fn terminal_open(settings_text: String, machine_id: String, kind: TermKind, 
     let ch = s.open_pty(cols, rows, Some(&command)).map_err(failed)?;
 
     let (tx, mut rx) = mpsc::unbounded_channel::<In>();
-    let (out_tx, mut out_rx) = mpsc::channel::<Out>(BACKLOG);
-    // доставка в приложение - в своём потоке: ожидание приложения не занимает потоки runtime
-    std::thread::Builder::new().name("trc-terminal".into()).spawn(move || {
-        while let Some(o) = out_rx.blocking_recv() {
-            match o {
-                Out::Data(d) => sink.on_data(d),
-                Out::Closed(r) => return sink.on_closed(r),
-            }
-        }
-    }).map_err(|e| failed(e.to_string()))?;
+    let out_tx = deliver(sink)?;
 
     rt().spawn(async move {
         let _session = s; // живёт, пока жив сеанс; при выходе закрывается (в том числе машина входа)

@@ -172,17 +172,16 @@ fun ClusterScreen(vm: MainViewModel, id: String, onPod: (ns: String, pod: String
                             HorizontalDivider()
                         }
                     }
-                    item { Text(stringResource(R.string.kube_later), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 16.dp)) }
                 }
             }
         }
     }
 }
 
-/** Под: состояние, журнал (последние 200 строк) и «перезапуск» (удаление пода) с подтверждением. */
+/** Под: состояние, консоль и файлы контейнера, журнал (последние 200 строк) и «перезапуск» (удаление пода) с подтверждением. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PodScreen(vm: MainViewModel, cluster: String, ns: String, name: String, onBack: () -> Unit) {
+fun PodScreen(vm: MainViewModel, cluster: String, ns: String, name: String, onConsole: (container: String) -> Unit, onFiles: (container: String) -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
     val pod = (s.kubeRows[cluster] as? KubeRow.Ready)?.a?.pods?.firstOrNull { it.ns == ns && it.name == name }
     val scope = rememberCoroutineScope()
@@ -245,7 +244,6 @@ fun PodScreen(vm: MainViewModel, cluster: String, ns: String, name: String, onBa
             Text(stringResource(R.string.pod_restarts_age, pod.restarts.toInt(), pod.age))
             Text(stringResource(R.string.pod_node, pod.node.ifEmpty { "—" }))
             Text(stringResource(R.string.pod_containers, pod.containers.joinToString(", ").ifEmpty { "—" }))
-            Header(R.string.pod_logs)
             if (pod.containers.size > 1) {
                 Box {
                     OutlinedButton({ menu = true }) { Text(container) }
@@ -254,6 +252,11 @@ fun PodScreen(vm: MainViewModel, cluster: String, ns: String, name: String, onBa
                     }
                 }
             }
+            LRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button({ onConsole(container) }, enabled = container.isNotEmpty()) { Text(stringResource(R.string.pod_console)) }
+                OutlinedButton({ onFiles(container) }, enabled = container.isNotEmpty()) { Text(stringResource(R.string.pod_files)) }
+            }
+            Header(R.string.pod_logs)
             if (log == null && logError == null) {
                 Button(::loadLog, enabled = !loading && container.isNotEmpty()) { Text(stringResource(R.string.pod_logs_show)) }
             } else {
@@ -269,7 +272,6 @@ fun PodScreen(vm: MainViewModel, cluster: String, ns: String, name: String, onBa
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Button({ confirm = true }) { Text(stringResource(R.string.pod_restart)) }
-            Text(stringResource(R.string.kube_later), style = MaterialTheme.typography.bodySmall)
         }
     }
 }

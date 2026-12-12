@@ -166,11 +166,18 @@ private fun copyTree(ctx: Context, from: File, parentDoc: Uri, t: Transfer) {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun FilesScreen(vm: MainViewModel, id: String, container: String, onBack: () -> Unit) {
+/** `pod` - `ns/под` для файлов контейнера пода (тогда `id` - кластер, `container` - контейнер пода). */
+fun FilesScreen(vm: MainViewModel, id: String, container: String, pod: String, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val s by vm.state.collectAsState()
-    val label = s.machines.firstOrNull { it.id == id }?.label ?: id
-    val target = if (container.isEmpty()) FilesTarget.Machine else FilesTarget.Container(container)
+    val isPod = pod.isNotEmpty()
+    val label = s.machines.firstOrNull { it.id == id }?.label ?: s.clusters.firstOrNull { it.id == id }?.label ?: id
+    /** Зовётся внутри `core {}`: kubeconfig пода расшифровывается на один вызов. */
+    fun target(): FilesTarget = when {
+        isPod -> pod.split('/').let { vm.podFilesTarget(id, it[0], it[1], container) }
+        container.isEmpty() -> FilesTarget.Machine
+        else -> FilesTarget.Container(container)
+    }
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
 
@@ -197,7 +204,7 @@ fun FilesScreen(vm: MainViewModel, id: String, container: String, onBack: () -> 
     /** Вызов ядра вне главного потока: ключ хоста уходит в очередь вопросов, ошибка - текстом. */
     suspend fun <T> core(call: (MainViewModel.Login) -> T): Result<T> = withContext(Dispatchers.IO) {
         try {
-            Result.success(call(vm.login()))
+            Result.success(call(vm.login(!isPod)))
         } catch (e: SshException) {
             vm.hostKey(e)
             Result.failure(e)
@@ -211,7 +218,7 @@ fun FilesScreen(vm: MainViewModel, id: String, container: String, onBack: () -> 
     fun load(path: String) {
         scope.launch {
             loading = true
-            core { l -> filesList(l.settings, id, target, l.keys, l.defaultKey, l.signer, l.fingerprints, path) }
+            core { l -> filesList(l.settings, id, target(), l.keys, l.defaultKey, l.signer, l.fingerprints, path) }
                 .onSuccess { listing = it; error = null }
                 .onFailure { error = it.message ?: it.toString() }
             loading = false
@@ -241,7 +248,7 @@ fun FilesScreen(vm: MainViewModel, id: String, container: String, onBack: () -> 
 
     LaunchedEffect(Unit) {
         var start = "~"
-        if (container.isNotEmpty()) {
+        if (container.isNotEmpty() && !isPod) {
             core { l -> filesContainerFolders(l.settings, id, container, l.keys, l.defaultKey, l.signer, l.fingerprints) }
                 .onSuccess { folders = it; start = it.firstOrNull()?.host ?: "~" }
                 .onFailure { error = it.message ?: it.toString() }
@@ -257,7 +264,7 @@ fun FilesScreen(vm: MainViewModel, id: String, container: String, onBack: () -> 
         transferring(ctx.getString(R.string.files_downloading, e.name)) { l, t ->
             val out = ctx.contentResolver.openOutputStream(uri) ?: throw IOException(e.name)
             try {
-                out.use { filesDownload(l.settings, id, target, l.keys, l.defaultKey, l.signer, l.fingerprints, join(here, e.name), sinkTo(it), t) }
+                out.use { filesDownload(l.settings, id, target(), l.keys, l.defaultKey, l.signer, l.fingerprints, join(here, e.name), sinkTo(it), t) }
             } catch (x: Exception) {
                 // недокачанный файл не оставляем
                 runCatching { DocumentsContract.deleteDocument(ctx.contentResolver, uri) }
@@ -273,7 +280,7 @@ fun FilesScreen(vm: MainViewModel, id: String, container: String, onBack: () -> 
         transferring(ctx.getString(R.string.files_downloading, e.name)) { l, t ->
             val tmp = File(ctx.cacheDir, "files-dl").apply { deleteRecursively(); mkdirs() }
             try {
-                val r = filesDownloadFolder(l.settings, id, target, l.keys, l.defaultKey, l.signer, l.fingerprints, here, e.name, tmp.path, t)
+                val r = filesDownloadFolder(l.settings, id, target(), l.keys, l.defaultKey, l.signer, l.fingerprints, here, e.name, tmp.path, t)
                 copyTree(ctx, File(r.path), DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)), t)
                 r.warning.ifEmpty { ctx.getString(R.string.files_download_done, e.name) }
             } finally {
@@ -289,7 +296,7 @@ fun FilesScreen(vm: MainViewModel, id: String, container: String, onBack: () -> 
                 val (name, size) = nameAndSize(ctx, u)
                 t.title = ctx.getString(R.string.files_uploading, "${i + 1}/${uris.size}: $name")
                 val ins = ctx.contentResolver.openInputStream(u) ?: throw IOException(name)
-                ins.use { filesUpload(l.settings, id, target, l.keys, l.defaultKey, l.signer, l.fingerprints, here, name, size.coerceAtLeast(0).toULong(), sourceFrom(it), t) }
+                ins.use { filesUpload(l.settings, id, target(), l.keys, l.defaultKey, l.signer, l.fingerprints, here, name, size.coerceAtLeast(0).toULong(), sourceFrom(it), t) }
             }
             ctx.getString(R.string.files_upload_done, uris.size)
         }
@@ -298,7 +305,7 @@ fun FilesScreen(vm: MainViewModel, id: String, container: String, onBack: () -> 
     fun openText(e: FileEntry) {
         scope.launch {
             loading = true
-            core { l -> filesRead(l.settings, id, target, l.keys, l.defaultKey, l.signer, l.fingerprints, join(here, e.name), 1048576UL) }
+            core { l -> filesRead(l.settings, id, target(), l.keys, l.defaultKey, l.signer, l.fingerprints, join(here, e.name), 1048576UL) }
                 .onSuccess { if (it.truncated) say(tooBig) else editor = Editor(join(here, e.name), e.name, it.text) }
                 .onFailure { say(it.message ?: it.toString()) }
             loading = false
@@ -331,12 +338,12 @@ fun FilesScreen(vm: MainViewModel, id: String, container: String, onBack: () -> 
             onDismissRequest = { delete = null },
             title = { Text(stringResource(R.string.files_delete_title)) },
             text = { Text(stringResource(if (dir) R.string.files_delete_folder_text else R.string.files_delete_file_text, e.name, here)) },
-            confirmButton = { TextButton({ delete = null; act { l -> filesDelete(l.settings, id, target, l.keys, l.defaultKey, l.signer, l.fingerprints, here, e.name, dir) } }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) } },
+            confirmButton = { TextButton({ delete = null; act { l -> filesDelete(l.settings, id, target(), l.keys, l.defaultKey, l.signer, l.fingerprints, here, e.name, dir) } }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton({ delete = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
-    rename?.let { e -> NameDialog(R.string.files_rename, e.name, { rename = null }) { n -> rename = null; act { l -> filesRename(l.settings, id, target, l.keys, l.defaultKey, l.signer, l.fingerprints, here, e.name, n) } } }
-    if (mkdir) NameDialog(R.string.files_new_folder, "", { mkdir = false }) { n -> mkdir = false; act { l -> filesMkdir(l.settings, id, target, l.keys, l.defaultKey, l.signer, l.fingerprints, here, n) } }
+    rename?.let { e -> NameDialog(R.string.files_rename, e.name, { rename = null }) { n -> rename = null; act { l -> filesRename(l.settings, id, target(), l.keys, l.defaultKey, l.signer, l.fingerprints, here, e.name, n) } } }
+    if (mkdir) NameDialog(R.string.files_new_folder, "", { mkdir = false }) { n -> mkdir = false; act { l -> filesMkdir(l.settings, id, target(), l.keys, l.defaultKey, l.signer, l.fingerprints, here, n) } }
     if (toUpload.isNotEmpty()) {
         val clash = toUpload.map { nameAndSize(ctx, it).first }.filter { n -> listing?.entries?.any { it.name == n } == true }
         if (clash.isEmpty()) {
@@ -379,7 +386,7 @@ fun FilesScreen(vm: MainViewModel, id: String, container: String, onBack: () -> 
                         confirmSave = false
                         val text = ed.text
                         scope.launch {
-                            core { l -> filesWrite(l.settings, id, target, l.keys, l.defaultKey, l.signer, l.fingerprints, ed.path, text.toByteArray()) }
+                            core { l -> filesWrite(l.settings, id, target(), l.keys, l.defaultKey, l.signer, l.fingerprints, ed.path, text.toByteArray()) }
                                 .onSuccess { editor = Editor(ed.path, ed.name, text); say(savedText) }
                                 .onFailure { say(it.message ?: it.toString()) }
                         }
@@ -412,7 +419,7 @@ fun FilesScreen(vm: MainViewModel, id: String, container: String, onBack: () -> 
     // ---- браузер
     Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = {
         TopAppBar(
-            title = { Text(if (container.isEmpty()) label else "$label · $container") },
+            title = { Text(if (container.isEmpty()) label else if (isPod) "${pod.substringAfter('/')} · $container" else "$label · $container") },
             navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } },
             actions = {
                 IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.menu)) }

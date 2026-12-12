@@ -48,6 +48,7 @@ import uniffi.trc_core.pairOpen as corePairOpen
 import uniffi.trc_core.parseSettings
 import uniffi.trc_core.poll
 import uniffi.trc_core.publicKeyOf
+import uniffi.trc_core.FilesTarget
 import uniffi.trc_core.TermKind
 import uniffi.trc_core.Terminal
 import uniffi.trc_core.TerminalSink
@@ -292,6 +293,14 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Консоль контейнера пода: kubeconfig расшифровывается на один вызов ядра. Блокирующий вызов. */
+    fun podConsoleKind(cluster: String, ns: String, pod: String, container: String): TermKind =
+        kubeCall(cluster) { _, cfg, ctx -> TermKind.PodConsole(cluster, cfg, ctx, ns, pod, container) }
+
+    /** Цель файлов в контейнере пода (kubeconfig - на один вызов ядра). Блокирующий вызов. */
+    fun podFilesTarget(cluster: String, ns: String, pod: String, container: String): FilesTarget =
+        kubeCall(cluster) { _, cfg, ctx -> FilesTarget.Pod(cluster, cfg, ctx, ns, pod, container) }
+
     /** Последние 200 строк журнала контейнера. Блокирующий вызов: не из главного потока. */
     fun podLog(cluster: String, ns: String, pod: String, container: String): String =
         kubeCall(cluster) { st, cfg, ctx -> clusterPodLog(st.settings ?: "", cluster, cfg, ctx, ns, pod, container, 200u, phoneKeys(st), defaultKeyName(st), signer, st.fingerprints) }
@@ -405,7 +414,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Открывает терминал на машине. Вход блокирующий: звать не из главного потока. Ключ хоста не принят - вопрос уходит в очередь, ошибка - тому, кто открывает. */
     fun openTerminal(id: String, kind: TermKind, cols: Int, rows: Int, sink: TerminalSink): Terminal {
         val st = _s.value
-        if (st.keys.isEmpty()) throw SshException.Failed(app.getString(R.string.err_no_key))
+        // у пода ключ SSH нужен только при входе через машину: это проверяет ядро
+        if (st.keys.isEmpty() && kind !is TermKind.PodConsole) throw SshException.Failed(app.getString(R.string.err_no_key))
         try {
             return terminalOpen(st.settings ?: "", id, kind, cols.toUInt(), rows.toUInt(), phoneKeys(st), defaultKeyName(st), signer, st.fingerprints, sink)
         } catch (e: SshException) {
@@ -417,9 +427,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Всё, что ядру нужно для входа на машину: файлы идут тем же путём, что опрос и действия. Звать не из главного потока не обязательно, но нет ключа - ошибка. */
     class Login(val settings: String, val keys: List<PhoneKey>, val defaultKey: String?, val signer: KeySigner, val fingerprints: Map<String, String>)
 
-    fun login(): Login {
+    fun login(needKey: Boolean = true): Login {
         val st = _s.value
-        if (st.keys.isEmpty()) throw SshException.Failed(app.getString(R.string.err_no_key))
+        if (needKey && st.keys.isEmpty()) throw SshException.Failed(app.getString(R.string.err_no_key))
         return Login(st.settings ?: "", phoneKeys(st), defaultKeyName(st), signer, st.fingerprints)
     }
 

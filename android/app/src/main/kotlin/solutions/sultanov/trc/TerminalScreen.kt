@@ -84,7 +84,7 @@ sealed interface TermStatus {
  * его потока, копится в ограниченном буфере и попадает в эмулятор в главном потоке; если приложение не успевает,
  * поток ядра ждёт, а за ним и чтение с машины.
  */
-class TermHost(private val vm: MainViewModel, private val machine: String, private val kind: TermKind, private val ctx: Context, private val scope: CoroutineScope) {
+class TermHost(private val vm: MainViewModel, private val machine: String, private val kind: () -> TermKind, private val ctx: Context, private val scope: CoroutineScope) {
     var status by mutableStateOf<TermStatus>(TermStatus.Connecting)
         private set
     var ctrl by mutableStateOf(false)
@@ -266,7 +266,7 @@ class TermHost(private val vm: MainViewModel, private val machine: String, priva
         lastSize = cols to rows
         scope.launch(Dispatchers.IO) {
             try {
-                val t = vm.openTerminal(machine, kind, cols, rows, sink)
+                val t = vm.openTerminal(machine, kind(), cols, rows, sink)
                 main.post {
                     if (current === sink) {
                         term = t
@@ -361,7 +361,7 @@ class TermHost(private val vm: MainViewModel, private val machine: String, priva
     }
 }
 
-/** Экран терминала. `kind`: "shell", "cmd" (`arg` - id команды) или "console" (`arg` - имя контейнера). */
+/** Экран терминала. `kind`: "shell", "cmd" (`arg` - id команды) или "console" (`arg` - имя контейнера) или "pod" (`machine` - кластер, `arg` - `ns/под/контейнер`). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TerminalScreen(vm: MainViewModel, machine: String, kind: String, arg: String, onBack: () -> Unit) {
@@ -372,9 +372,17 @@ fun TerminalScreen(vm: MainViewModel, machine: String, kind: String, arg: String
     val title = when (kind) {
         "cmd" -> vm.actionsOf(machine).commands.firstOrNull { it.id == arg }?.label ?: arg
         "console" -> "$label · $arg"
+        "pod" -> arg.substringAfter('/')
         else -> label
     }
-    val host = remember { TermHost(vm, machine, when (kind) { "cmd" -> TermKind.Command(arg); "console" -> TermKind.Console(arg); else -> TermKind.Shell }, ctx, scope) }
+    val host = remember { TermHost(vm, machine, {
+        when (kind) {
+            "cmd" -> TermKind.Command(arg)
+            "console" -> TermKind.Console(arg)
+            "pod" -> arg.split('/').let { vm.podConsoleKind(machine, it[0], it[1], it[2]) }
+            else -> TermKind.Shell
+        }
+    }, ctx, scope) }
     val lifecycle = (ctx as ComponentActivity).lifecycle
     DisposableEffect(host) {
         val obs = LifecycleEventObserver { _, e ->

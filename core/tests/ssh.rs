@@ -787,6 +787,37 @@ fn kubernetes_through_machine() {
     assert!(line.starts_with("line one"));
     trc_core::kube_api::cluster_pod_delete(settings_text, "shop".into(), kubeconfig.clone(), ctx, "shop-api".into(), "web-1".into(), kube_server::WEB_UID.into(), keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), fps(&fp)).unwrap();
     assert!(api.log.lock().unwrap().iter().any(|l| l.starts_with("DELETE ")));
+    // консоль и файлы пода: exec по WebSocket идёт тем же каналом через машину
+    {
+        use trc_core::files::phone::{files_list, FilesTarget};
+        let pod_dir = dir.join("pod-files");
+        std::fs::create_dir_all(&pod_dir).unwrap();
+        std::fs::write(pod_dir.join("via.txt"), "x").unwrap();
+        let target = || FilesTarget::Pod { cluster: "shop".into(), kubeconfig: kubeconfig.clone(), context: None, namespace: "shop-api".into(), pod: "web-1".into(), container: "app".into() };
+        let l = files_list(settings("gw"), String::new(), target(), keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), fps(&fp), pod_dir.display().to_string()).unwrap();
+        assert_eq!(l.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["via.txt"]);
+        assert!(api.log.lock().unwrap().iter().any(|l| l.contains("/pods/web-1/exec?")));
+        #[derive(Default)]
+        struct Out(std::sync::Mutex<Vec<u8>>);
+        impl trc_core::term::TerminalSink for Out {
+            fn on_data(&self, d: Vec<u8>) {
+                self.0.lock().unwrap().extend(d);
+            }
+            fn on_closed(&self, _: String) {}
+        }
+        let out = Arc::new(Out::default());
+        let kind = trc_core::term::TermKind::PodConsole { cluster: "shop".into(), kubeconfig: kubeconfig.clone(), context: None, namespace: "shop-api".into(), pod: "web-1".into(), container: "app".into() };
+        let t = trc_core::term::terminal_open(settings("gw"), String::new(), kind, 80, 24, keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), fps(&fp), out.clone()).unwrap();
+        t.write(b"echo via-$((6*7))\n".to_vec());
+        for _ in 0..100 {
+            if String::from_utf8_lossy(&out.0.lock().unwrap()).contains("via-42") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(String::from_utf8_lossy(&out.0.lock().unwrap()).contains("via-42"));
+        t.disconnect();
+    }
 
     // неизвестный ключ хоста машины - ошибка для вопроса о доверии, а не прямой вход
     assert!(matches!(trc_core::kube_api::cluster_pods(settings("gw"), "shop".into(), kubeconfig.clone(), None, keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), Default::default()), Err(SshError::HostKeyUnknown { .. })));

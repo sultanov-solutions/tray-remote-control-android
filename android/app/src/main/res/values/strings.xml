@@ -199,7 +199,6 @@
     <string name="kube_imported">kubeconfig imported (encrypted on this phone, never shown or exported)</string>
     <string name="kube_insecure">Certificate check is OFF (the kubeconfig says so)</string>
     <string name="kube_via">via %1$s</string>
-    <string name="kube_later">Console and pod files: coming later</string>
     <string name="kube_no_pods">No pods match</string>
     <string name="kube_none">No clusters in the settings</string>
     <string name="pod_state">%1$s · ready %2$d/%3$d</string>
@@ -208,6 +207,8 @@
     <string name="pod_containers">Containers: %1$s</string>
     <string name="pod_logs">Logs (last 200 lines)</string>
     <string name="pod_logs_show">Show logs</string>
+    <string name="pod_console">Console</string>
+    <string name="pod_files">Files</string>
     <string name="pod_refresh">Refresh</string>
     <string name="pod_restart">Restart (delete pod)</string>
     <string name="pod_restart_title">Restart pod %1$s?</string>

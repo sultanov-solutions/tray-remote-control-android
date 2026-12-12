@@ -6,9 +6,10 @@
 //! Контейнер Docker - как в трее: его «файлы» - это папки машины, подключённые к контейнеру
 //! (`files_container_folders`), а обычные операции идут по ssh на самой машине.
 
-use super::{explain, join, local_name_ok, name_ok, new_dir, parse_list, path_ok, unpack, Tree};
+use super::{explain, join, local_name_ok, name_ok, new_dir, parse_list, path_ok, pod_script, unpack, Tree};
 use super::{DELETE, DELETE_TREE, LIST, MAX_ANSWER, MAX_BYTES, MAX_ERRORS, MEASURE, MKDIR, PACK, READ, RENAME, WRITE};
 use crate::actions::{find_container, session};
+use crate::kube_api::{pod_conn, Ev, Exec, PodConn};
 use crate::transport::{poll_machine, rt, Output, Session, SshError};
 use crate::{machine, phone_config, phone_lang, KeySigner, PhoneKey};
 use russh::ChannelMsg;
@@ -32,6 +33,122 @@ const MOVE: &str = r#"sh -c 'export LC_ALL=C; IFS= read -r a; IFS= read -r b; if
 pub enum FilesTarget {
     Machine,
     Container { name: String },
+    /// Контейнер пода Kubernetes: сценарии идут через exec по WebSocket. `machine_id` вызова не используется
+    /// (машина входа берётся из кластера). `kubeconfig` - расшифрованный текст на один вызов, нигде не хранится.
+    Pod { cluster: String, kubeconfig: String, context: Option<String>, namespace: String, pod: String, container: String },
+}
+
+/// Где идут сценарии: на машине по SSH или в контейнере пода.
+enum Conn {
+    Ssh(Arc<Session>),
+    Pod(Box<PodConn>),
+}
+
+/// Канал команды: SSH или exec пода; события у обоих общие.
+enum Chan {
+    Ssh(russh::Channel<russh::client::Msg>),
+    Pod(Exec),
+}
+
+impl Chan {
+    async fn data(&mut self, d: &[u8]) -> Result<(), String> {
+        match self {
+            Chan::Ssh(c) => c.data(d).await.map_err(|e| crate::ssh_text::explain(&e.to_string())),
+            Chan::Pod(x) => x.stdin(d).await,
+        }
+    }
+
+    async fn eof(&mut self) {
+        match self {
+            Chan::Ssh(c) => drop(c.eof().await),
+            Chan::Pod(x) => drop(x.close_stdin().await),
+        }
+    }
+
+    /// Следующее событие; `None` - канал закрыт.
+    async fn next(&mut self) -> Option<Ev> {
+        match self {
+            Chan::Ssh(c) => loop {
+                match c.wait().await? {
+                    ChannelMsg::Data { data } => return Some(Ev::Stdout(data.to_vec())),
+                    ChannelMsg::ExtendedData { data, .. } => return Some(Ev::Stderr(data.to_vec())),
+                    ChannelMsg::ExitStatus { exit_status } => return Some(Ev::Exit(exit_status as i32)),
+                    _ => {}
+                }
+            },
+            Chan::Pod(x) => x.next().await,
+        }
+    }
+
+    async fn close(&mut self) {
+        match self {
+            Chan::Ssh(c) => drop(c.close().await),
+            Chan::Pod(x) => x.close().await,
+        }
+    }
+}
+
+impl Conn {
+    /// Канал для потоковой команды. `close_input` - команде нужен конец ввода (запись файла): у пода без v5
+    /// его не подать, и отказ приходит до отправки первого байта.
+    fn open(&self, script: &str, close_input: bool) -> Result<Chan, String> {
+        match self {
+            Conn::Ssh(s) => s.open_exec(script).map(Chan::Ssh),
+            Conn::Pod(p) => {
+                let x = p.open(&["sh", "-c", &pod_script(script)], false)?;
+                if close_input && !x.v5 {
+                    return Err(phone_lang::t("phone.kube_upload_old").into());
+                }
+                Ok(Chan::Pod(x))
+            }
+        }
+    }
+
+    /// Короткая команда с вводом: как `Session::exec` (сбой - код -1 и текст в `err`, вывод обрезается до `cap`).
+    fn exec(&self, script: &str, stdin: Option<&[u8]>, timeout: Duration, cap: usize, close_input: bool) -> Output {
+        let fail = |err: String| Output { code: -1, out: String::new(), err };
+        let mut x = match self {
+            Conn::Ssh(s) => return s.exec(script, stdin, timeout, cap),
+            Conn::Pod(p) => match p.open(&["sh", "-c", &pod_script(script)], false) {
+                Ok(x) => x,
+                Err(e) => return fail(e),
+            },
+        };
+        if close_input && !x.v5 {
+            return fail(phone_lang::t("phone.kube_upload_old").into());
+        }
+        rt().block_on(async {
+            let run = async {
+                if let Some(d) = stdin {
+                    x.stdin(d).await?;
+                }
+                x.close_stdin().await?;
+                let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), None);
+                while let Some(ev) = x.next().await {
+                    match ev {
+                        Ev::Stdout(d) => out.extend_from_slice(&d[..d.len().min(cap.saturating_sub(out.len()))]),
+                        Ev::Stderr(d) => err.extend_from_slice(&d[..d.len().min(cap.saturating_sub(err.len()))]),
+                        Ev::Exit(c) => code = Some(c),
+                        Ev::Failure(m) => err.extend_from_slice(m.as_bytes()),
+                    }
+                }
+                Ok::<_, String>((out, err, code))
+            };
+            let res = tokio::time::timeout(timeout, run).await;
+            x.close().await;
+            match res {
+                Err(_) => fail(crate::ptr!("phone.no_response", secs = timeout.as_secs())),
+                Ok(Err(e)) => fail(e),
+                Ok(Ok((out, err, code))) => {
+                    let mut err = String::from_utf8_lossy(&err).trim().to_string();
+                    if code.is_none() && err.is_empty() {
+                        err = phone_lang::t("phone.closed_no_exit").into();
+                    }
+                    Output { code: code.unwrap_or(-1), out: String::from_utf8_lossy(&out).into_owned(), err }
+                }
+            }
+        })
+    }
 }
 
 #[derive(uniffi::Enum, Debug, PartialEq)]
@@ -121,7 +238,16 @@ fn bad_path() -> SshError {
 
 /// Вход на машину, как у действий; для контейнера имя ещё раз сверяется со свежим списком.
 #[allow(clippy::too_many_arguments)] // параметры входа те же, что у `poll`
-fn connect(settings_text: &str, machine_id: &str, target: &FilesTarget, keys: &[PhoneKey], default_key: &Option<String>, signer: &Arc<dyn KeySigner>, fingerprints: &HashMap<String, String>) -> Result<Arc<Session>, SshError> {
+fn connect(settings_text: &str, machine_id: &str, target: &FilesTarget, keys: &[PhoneKey], default_key: &Option<String>, signer: &Arc<dyn KeySigner>, fingerprints: &HashMap<String, String>) -> Result<Conn, SshError> {
+    // под: имена проверяются до сети, под и контейнер - по свежему списку подов кластера
+    if let FilesTarget::Pod { cluster, kubeconfig, context, namespace, pod, container } = target {
+        return pod_conn(settings_text, cluster, kubeconfig, context.as_deref(), namespace, pod, container, keys, default_key.as_deref(), signer, fingerprints).map(|p| Conn::Pod(Box::new(p)));
+    }
+    connect_machine(settings_text, machine_id, target, keys, default_key, signer, fingerprints).map(Conn::Ssh)
+}
+
+#[allow(clippy::too_many_arguments)] // параметры входа те же, что у `poll`
+fn connect_machine(settings_text: &str, machine_id: &str, target: &FilesTarget, keys: &[PhoneKey], default_key: &Option<String>, signer: &Arc<dyn KeySigner>, fingerprints: &HashMap<String, String>) -> Result<Arc<Session>, SshError> {
     let cfg = phone_config(settings_text);
     let m = machine(&cfg, machine_id)?;
     if let FilesTarget::Container { name } = target {
@@ -147,14 +273,14 @@ fn reply(o: Output) -> Result<String, SshError> {
 }
 
 /// Короткий сценарий: строки `lines` - первые строки ввода (пути и имена), вывод возвращается целиком.
-fn run(s: &Session, script: &str, lines: &[&str]) -> Result<String, SshError> {
+fn run(s: &Conn, script: &str, lines: &[&str]) -> Result<String, SshError> {
     let head: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    reply(s.exec(script, Some(head.as_bytes()), TIMEOUT, MAX_ANSWER))
+    reply(s.exec(script, Some(head.as_bytes()), TIMEOUT, MAX_ANSWER, false))
 }
 
 /// Размер обычного файла и первые `limit` его байт (текстом); устройства, каналы и папки не читаются.
 /// Сценарий - тот же, что у `read_head` трея.
-fn head(s: &Session, file: &str, limit: usize) -> Result<(u64, String), SshError> {
+fn head(s: &Conn, file: &str, limit: usize) -> Result<(u64, String), SshError> {
     if !path_ok(file) {
         return Err(bad_path());
     }
@@ -170,15 +296,15 @@ type Finish = (Vec<u8>, Option<i32>, Option<SshError>);
 
 /// Гонит `script` потоком: `head` и затем байты `source` уходят ему на ввод, его вывод - в `sink`.
 /// Ход и отмена - через `obs`; `total` - сколько ожидается (0 - неизвестно). Возвращает число переданных байт.
-fn pump(s: &Session, script: &str, head: &str, source: Option<&dyn ByteSource>, total: u64, obs: &dyn TransferObserver, sink: &mut dyn FnMut(Vec<u8>) -> Result<(), SshError>) -> Result<u64, SshError> {
-    let mut ch = s.open_exec(script).map_err(failed)?;
+fn pump(s: &Conn, script: &str, head: &str, source: Option<&dyn ByteSource>, total: u64, obs: &dyn TransferObserver, sink: &mut dyn FnMut(Vec<u8>) -> Result<(), SshError>) -> Result<u64, SshError> {
+    let mut ch = s.open(script, source.is_some()).map_err(failed)?;
     let mut done = 0u64;
     let mut last = Instant::now();
     let res = rt().block_on(async {
         let r: Result<Finish, SshError> = async {
             let mut write_err = None;
             if let Err(e) = ch.data(head.as_bytes()).await {
-                write_err = Some(failed(crate::ssh_text::explain(&e.to_string())));
+                write_err = Some(failed(e));
             }
             if let (Some(src), None) = (source, &write_err) {
                 loop {
@@ -190,7 +316,7 @@ fn pump(s: &Session, script: &str, head: &str, source: Option<&dyn ByteSource>, 
                         break;
                     }
                     if let Err(e) = ch.data(&chunk[..]).await {
-                        write_err = Some(failed(crate::ssh_text::explain(&e.to_string())));
+                        write_err = Some(failed(e));
                         break;
                     }
                     done += chunk.len() as u64;
@@ -200,7 +326,7 @@ fn pump(s: &Session, script: &str, head: &str, source: Option<&dyn ByteSource>, 
                     }
                 }
             }
-            let _ = ch.eof().await;
+            ch.eof().await;
             let (mut err, mut code) = (Vec::new(), None);
             let mut received = 0u64;
             loop {
@@ -208,33 +334,33 @@ fn pump(s: &Session, script: &str, head: &str, source: Option<&dyn ByteSource>, 
                     return Err(cancelled());
                 }
                 // ожидание короткими отрезками: так отмену видно, даже если машина молчит
-                let msg = match tokio::time::timeout(Duration::from_millis(250), ch.wait()).await {
+                let msg = match tokio::time::timeout(Duration::from_millis(250), ch.next()).await {
                     Err(_) => continue,
                     Ok(None) => break,
                     Ok(Some(m)) => m,
                 };
                 match msg {
-                    ChannelMsg::Data { data } => {
+                    Ev::Stdout(data) => {
                         received += data.len() as u64;
                         if received > MAX_BYTES {
                             return Err(failed(crate::tr!("files.the_file_is_larger_than", v1 = MAX_BYTES >> 30)));
                         }
-                        sink(data.to_vec())?;
+                        sink(data.clone())?;
                         done += data.len() as u64;
                         if last.elapsed() >= Duration::from_millis(150) {
                             obs.progress(done, total);
                             last = Instant::now();
                         }
                     }
-                    ChannelMsg::ExtendedData { data, .. } => err.extend_from_slice(&data[..data.len().min(MAX_ERRORS.saturating_sub(err.len()))]),
-                    ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status as i32),
-                    _ => {}
+                    Ev::Stderr(data) => err.extend_from_slice(&data[..data.len().min(MAX_ERRORS.saturating_sub(err.len()))]),
+                    Ev::Exit(c) => code = Some(c),
+                    Ev::Failure(m) => err.extend_from_slice(m.as_bytes()),
                 }
             }
             Ok((err, code, write_err))
         }
         .await;
-        let _ = ch.close().await;
+        ch.close().await;
         r
     });
     let (err, code, write_err) = res?;
@@ -275,7 +401,7 @@ impl std::io::Read for ChanReader {
 #[uniffi::export]
 pub fn files_container_folders(settings_text: String, machine_id: String, container: String, keys: Vec<PhoneKey>, default_key: Option<String>, signer: Arc<dyn KeySigner>, fingerprints: HashMap<String, String>) -> Result<Vec<MountDir>, SshError> {
     let target = FilesTarget::Container { name: container.clone() };
-    let s = connect(&settings_text, &machine_id, &target, &keys, &default_key, &signer, &fingerprints)?;
+    let s = connect_machine(&settings_text, &machine_id, &target, &keys, &default_key, &signer, &fingerprints)?;
     let cfg = phone_config(&settings_text);
     let st = poll_machine(&s, machine(&cfg, &machine_id)?).map_err(failed)?;
     let c = st.containers.iter().flatten().find(|c| c.name == container).ok_or_else(|| failed(crate::ptr!("phone.container_unknown", name = container)))?;
@@ -330,7 +456,7 @@ pub fn files_write(settings_text: String, machine_id: String, target: FilesTarge
     let s = connect(&settings_text, &machine_id, &target, &keys, &default_key, &signer, &fingerprints)?;
     let mut input = format!("{path}\n").into_bytes();
     input.extend_from_slice(&data);
-    reply(s.exec(WRITE, Some(&input), Duration::from_secs(120), MAX_ERRORS)).map(|_| ())
+    reply(s.exec(WRITE, Some(&input), Duration::from_secs(120), MAX_ERRORS, true)).map(|_| ())
 }
 
 #[uniffi::export]

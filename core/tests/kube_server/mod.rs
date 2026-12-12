@@ -3,6 +3,7 @@
 
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use rustls::pki_types::PrivateKeyDer;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -16,6 +17,12 @@ pub struct Server {
     /// Заголовки `Host` запросов, по порядку.
     #[allow(dead_code)] // читает только tests/kube.rs
     pub hosts: Arc<Mutex<Vec<String>>>,
+    /// Сервер знает только `v4.channel.k8s.io` (старый кластер): ввод команды закрыть нельзя.
+    #[allow(dead_code)] // читает только tests/exec.rs
+    pub v4_only: Arc<AtomicBool>,
+    /// Сообщения о размере окна (канал 4), как их прислал клиент.
+    #[allow(dead_code)]
+    pub resizes: Arc<Mutex<Vec<String>>>,
 }
 
 /// UID пода `web-1`: удаление с другим UID получает 409, как у настоящего сервера после замены пода.
@@ -82,13 +89,16 @@ pub fn start() -> Server {
     let seen = log.clone();
     let hosts = Arc::new(Mutex::new(Vec::new()));
     let seen_hosts = hosts.clone();
+    let v4_only = Arc::new(AtomicBool::new(false));
+    let resizes = Arc::new(Mutex::new(Vec::new()));
+    let (v4, sizes) = (v4_only.clone(), resizes.clone());
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             loop {
                 let Ok((tcp, _)) = listener.accept().await else { continue };
-                let (acceptor, seen, seen_hosts) = (acceptor.clone(), seen.clone(), seen_hosts.clone());
+                let (acceptor, seen, seen_hosts, v4, sizes) = (acceptor.clone(), seen.clone(), seen_hosts.clone(), v4.clone(), sizes.clone());
                 tokio::spawn(async move {
                     let Ok(mut tls) = acceptor.accept(tcp).await else { return };
                     let mut head = Vec::new();
@@ -115,6 +125,11 @@ pub fn start() -> Server {
                     let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
                     seen.lock().unwrap().push(format!("{method} {path}"));
                     let auth_ok = text.lines().any(|l| l.eq_ignore_ascii_case(&format!("authorization: Bearer {TOKEN}")));
+                    // exec пода по WebSocket: команда запускается здесь же через `sh -c` (это тест)
+                    if auth_ok && path.starts_with("/api/v1/namespaces/shop-api/pods/web-1/exec?") && text.to_ascii_lowercase().contains("upgrade: websocket") {
+                        exec_session(tls, path, head[split..].to_vec(), v4.load(Ordering::SeqCst), sizes).await;
+                        return;
+                    }
                     let (code, kind, body, chunked) = route(method, path, auth_ok, &body);
                     let mut out = format!("HTTP/1.1 {code} X\r\nContent-Type: {kind}\r\nConnection: close\r\n").into_bytes();
                     if chunked {
@@ -135,7 +150,7 @@ pub fn start() -> Server {
             }
         });
     });
-    Server { port, ca_pem: ca_cert.pem(), log, hosts }
+    Server { port, ca_pem: ca_cert.pem(), log, hosts, v4_only, resizes }
 }
 
 /// kubeconfig с токеном; `extra` дописывается в раздел cluster (например, `tls-server-name`).
@@ -145,4 +160,151 @@ pub fn kubeconfig(port: u16, ca_pem: &str, token: &str, extra: &str) -> String {
     format!(
         "apiVersion: v1\nkind: Config\ncurrent-context: c1\ncontexts:\n- name: c1\n  context: {{cluster: k1, user: u1}}\nclusters:\n- name: k1\n  cluster:\n    server: https://127.0.0.1:{port}\n    certificate-authority-data: {ca}\n{extra}users:\n- name: u1\n  user:\n    token: {token}\n"
     )
+}
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+/// Кадр сервера (без маски).
+fn frame(op: u8, payload: &[u8]) -> Vec<u8> {
+    let mut f = vec![0x80 | op];
+    if payload.len() < 126 {
+        f.push(payload.len() as u8);
+    } else {
+        f.push(126);
+        f.extend((payload.len() as u16).to_be_bytes());
+    }
+    f.extend(payload);
+    f
+}
+
+/// Один сеанс exec: рукопожатие, запуск команды, кадры в обе стороны, состояние на канале 3.
+async fn exec_session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(mut tls: S, path: &str, mut buf: Vec<u8>, v4_only: bool, resizes: Arc<Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    let query = path.split_once('?').unwrap().1;
+    let pairs: Vec<(&str, String)> = query.split('&').filter_map(|p| p.split_once('=')).map(|(k, v)| (k, pct_decode(v))).collect();
+    let argv: Vec<&String> = pairs.iter().filter(|p| p.0 == "command").map(|p| &p.1).collect();
+    let tty = pairs.iter().any(|p| p.0 == "tty" && p.1 == "true");
+    let proto = if v4_only { "v4.channel.k8s.io" } else { "v5.channel.k8s.io" };
+    let head = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: dGVzdA==\r\nSec-WebSocket-Protocol: {proto}\r\n\r\n");
+    // как настоящий сервер: сначала по пустому сообщению на каждом канале
+    let mut out = head.into_bytes();
+    for ch in 0..3u8 {
+        out.extend(frame(2, &[ch]));
+    }
+    if tls.write_all(&out).await.is_err() {
+        return;
+    }
+    let mut child = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let (mut stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let (in_tx, in_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        while let Ok(d) = in_rx.recv() {
+            if stdin.as_mut().unwrap().write_all(&d).is_err() {
+                break;
+            }
+        }
+    });
+    let mut in_tx = Some(in_tx);
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<(u8, Vec<u8>)>();
+    let pump = |mut r: Box<dyn Read + Send>, ch: u8, tx: tokio::sync::mpsc::UnboundedSender<(u8, Vec<u8>)>| {
+        std::thread::spawn(move || {
+            let mut b = [0u8; 4096];
+            while let Ok(n) = r.read(&mut b) {
+                if n == 0 || tx.send((ch, b[..n].to_vec())).is_err() {
+                    break;
+                }
+            }
+        })
+    };
+    let (h1, h2) = (pump(Box::new(stdout), 1, ev_tx.clone()), pump(Box::new(stderr), if tty { 1 } else { 2 }, ev_tx.clone()));
+    std::thread::spawn(move || {
+        let _ = (h1.join(), h2.join());
+        let code = child.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+        let _ = ev_tx.send((3, code.to_string().into_bytes()));
+    });
+    let mut chunk = Vec::new();
+    loop {
+        // кадры клиента (с маской), сколько их есть в буфере
+        loop {
+            if buf.len() < 2 {
+                break;
+            }
+            let (mut len, mut off) = ((buf[1] & 0x7f) as usize, 2);
+            if len == 126 {
+                if buf.len() < 4 {
+                    break;
+                }
+                (len, off) = (u16::from_be_bytes([buf[2], buf[3]]) as usize, 4);
+            }
+            if buf.len() < off + 4 + len {
+                break;
+            }
+            let mask = [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]];
+            let data: Vec<u8> = buf[off + 4..off + 4 + len].iter().enumerate().map(|(i, b)| b ^ mask[i % 4]).collect();
+            let op = buf[0] & 0x0f;
+            buf.drain(..off + 4 + len);
+            if op == 8 {
+                return;
+            }
+            if op != 2 || data.is_empty() {
+                continue;
+            }
+            match data[0] {
+                0 => {
+                    if let Some(tx) = &in_tx {
+                        let _ = tx.send(data[1..].to_vec());
+                    }
+                }
+                4 => resizes.lock().unwrap().push(String::from_utf8_lossy(&data[1..]).into_owned()),
+                255 if !v4_only => in_tx = None,
+                _ => {}
+            }
+        }
+        tokio::select! {
+            ev = ev_rx.recv() => {
+                let Some((ch, d)) = ev else { return };
+                if ch == 3 {
+                    let code: i32 = String::from_utf8_lossy(&d).parse().unwrap();
+                    let status = if code == 0 {
+                        serde_json::json!({ "metadata": {}, "status": "Success" })
+                    } else {
+                        serde_json::json!({ "status": "Failure", "reason": "NonZeroExitCode", "message": "command terminated with non-zero exit code", "details": { "causes": [{ "reason": "ExitCode", "message": code.to_string() }] } })
+                    };
+                    let mut m = vec![3u8];
+                    m.extend(status.to_string().into_bytes());
+                    let mut o = frame(2, &m);
+                    o.extend(frame(8, &1000u16.to_be_bytes()));
+                    let _ = tls.write_all(&o).await;
+                    let _ = tls.flush().await;
+                    return;
+                }
+                let mut m = vec![ch];
+                m.extend(d);
+                if tls.write_all(&frame(2, &m)).await.is_err() {
+                    return;
+                }
+            }
+            n = tls.read_buf(&mut chunk) => {
+                if n.unwrap_or(0) == 0 {
+                    return;
+                }
+                buf.append(&mut chunk);
+            }
+        }
+    }
 }

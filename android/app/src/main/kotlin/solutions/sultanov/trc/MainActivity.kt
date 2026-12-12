@@ -114,11 +114,16 @@ class MainActivity : FragmentActivity() {
                     }
                     composable("pod/{id}/{ns}/{pod}") {
                         val a = it.arguments
-                        PodScreen(vm, a?.getString("id").orEmpty(), a?.getString("ns").orEmpty(), a?.getString("pod").orEmpty()) { nav.popBackStack() }
+                        val id = a?.getString("id").orEmpty()
+                        val ns = a?.getString("ns").orEmpty()
+                        val pod = a?.getString("pod").orEmpty()
+                        PodScreen(vm, id, ns, pod,
+                            { c -> nav.navigate("term/${Uri.encode(id)}?kind=pod&arg=${Uri.encode("$ns/$pod/$c")}") },
+                            { c -> nav.navigate("files/${Uri.encode(id)}?ctr=${Uri.encode(c)}&pod=${Uri.encode("$ns/$pod")}") }) { nav.popBackStack() }
                     }
-                    composable("files/{id}?ctr={ctr}") {
+                    composable("files/{id}?ctr={ctr}&pod={pod}") {
                         val a = it.arguments
-                        FilesScreen(vm, a?.getString("id").orEmpty(), a?.getString("ctr").orEmpty()) { nav.popBackStack() }
+                        FilesScreen(vm, a?.getString("id").orEmpty(), a?.getString("ctr").orEmpty(), a?.getString("pod").orEmpty()) { nav.popBackStack() }
                     }
                     composable("term/{id}?kind={kind}&arg={arg}") {
                         val a = it.arguments

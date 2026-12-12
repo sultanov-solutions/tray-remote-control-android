@@ -142,6 +142,12 @@ pub fn join(dir: &str, name: &str) -> String {
     format!("{}/{name}", dir.trim_end_matches('/'))
 }
 
+/// Сценарий для пода: «домашняя» папка - рабочая папка контейнера (там обычно приложение), если
+/// это не корень; дальше тот же сценарий, что и для машины.
+pub fn pod_script(script: &str) -> String {
+    format!("[ \"$PWD\" = / ] || HOME=\"$PWD\"; export HOME; {script}")
+}
+
 /// Понятная причина отказа из того, что написали ssh и машина.
 fn explain(stderr: &[u8], code: Option<i32>) -> String {
     let text = String::from_utf8_lossy(stderr);

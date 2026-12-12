@@ -45,7 +45,7 @@ mod tests {
     fn every_phone_key_used_in_code_exists() {
         let have = keys(include_str!("../lang-phone/en.json"));
         let mut used = BTreeSet::new();
-        for dir in [concat!(env!("CARGO_MANIFEST_DIR"), "/src")] {
+        for dir in [concat!(env!("CARGO_MANIFEST_DIR"), "/src"), concat!(env!("CARGO_MANIFEST_DIR"), "/src/kube_api")] {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 if e.path().extension().and_then(|s| s.to_str()) != Some("rs") || e.file_name() == "phone_lang.rs" {
                     continue;

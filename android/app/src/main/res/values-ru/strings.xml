@@ -199,7 +199,6 @@
     <string name="kube_imported">kubeconfig импортирован (зашифрован на этом телефоне, не показывается и не экспортируется)</string>
     <string name="kube_insecure">Проверка сертификата ОТКЛЮЧЕНА (так записано в kubeconfig)</string>
     <string name="kube_via">через %1$s</string>
-    <string name="kube_later">Консоль и файлы пода: появятся позже</string>
     <string name="kube_no_pods">Подходящих подов нет</string>
     <string name="kube_none">В настройках нет кластеров</string>
     <string name="pod_state">%1$s · готово %2$d/%3$d</string>
@@ -208,6 +207,8 @@
     <string name="pod_containers">Контейнеры: %1$s</string>
     <string name="pod_logs">Логи (последние 200 строк)</string>
     <string name="pod_logs_show">Показать логи</string>
+    <string name="pod_console">Консоль</string>
+    <string name="pod_files">Файлы</string>
     <string name="pod_refresh">Обновить</string>
     <string name="pod_restart">Перезапустить (удалить под)</string>
     <string name="pod_restart_title">Перезапустить под %1$s?</string>
