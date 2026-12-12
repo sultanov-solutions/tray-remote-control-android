@@ -48,9 +48,9 @@ Plaintext - JSON, UTF-8:
    AAD = `TRC1` ‖ `0x01` ‖ `salt` ‖ `nonce` - the header is authenticated too)
    (ciphertext followed by the 16-byte tag).
 5. `blob` = `0x01` (format version) ‖ `salt` ‖ `nonce` ‖ `sealed`.
-6. QR text = `TRC1:` + base64url(blob) without padding. QR in byte mode, error correction M.
+6. QR text = `TRC1:` + base64url(blob) without padding. QR in byte mode, error correction L (a clean screen needs no more, and the code stays less dense).
 
-**Size.** One QR holds about 2300 characters at level M. If the QR text is longer, the tray shows
+**Size.** One QR holds about 2900 characters at level L. If the QR text is longer, the tray shows
 "Too many settings for one QR code" and offers **Save to file** instead: the same QR text written
 to `trc-settings.trcpair`, with the one-time code shown as before. The phone imports that file with
 the system file picker and asks for the code. (A series of QR codes can come later if needed.)

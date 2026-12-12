@@ -66,6 +66,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.Executors
@@ -133,9 +134,9 @@ private fun QrScanner(modifier: Modifier, onText: (String) -> Unit) {
             future.addListener({
                 val provider = future.get()
                 val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
-                // плотный QR (до ~2300 знаков) на 640x480 не читается: просим кадр побольше
+                // плотный QR (до ~2300 знаков) с экрана монитора: нужен самый большой кадр, какой даст камера
                 val analysis = ImageAnalysis.Builder()
-                    .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build())
+                    .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(Size(3840, 2160), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysis.setAnalyzer(executor) { img ->
@@ -145,7 +146,13 @@ private fun QrScanner(modifier: Modifier, onText: (String) -> Unit) {
                         val data = ByteArray(buf.remaining()).also { buf.get(it) }
                         // яркость кадра как есть; строка может быть шире кадра (rowStride)
                         val src = PlanarYUVLuminanceSource(data, plane.rowStride, img.height, 0, 0, img.width, img.height, false)
-                        val text = reader.decode(BinaryBitmap(HybridBinarizer(src)), hints).text
+                        // муар монитора по-разному мешает двум способам перевода в чёрно-белое: пробуем оба
+                        val text = try {
+                            reader.decode(BinaryBitmap(HybridBinarizer(src)), hints).text
+                        } catch (e: Exception) {
+                            reader.reset()
+                            reader.decode(BinaryBitmap(GlobalHistogramBinarizer(src)), hints).text
+                        }
                         if (text.startsWith(PAIR_PREFIX)) view.post { onText(text) }
                     } catch (e: Exception) {
                         // в кадре нет читаемого QR: ждём следующий
