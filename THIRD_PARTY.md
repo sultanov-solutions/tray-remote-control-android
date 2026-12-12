@@ -19,8 +19,7 @@ Apache-2.0 text: https://www.apache.org/licenses/LICENSE-2.0
 **Termux.** The termux-app repository is GPLv3 as a whole, with an exception: the
 `terminal-view` and `terminal-emulator` modules contain code from Android-Terminal-Emulator
 (Apache-2.0) and are published under Apache-2.0. The app uses only these two modules, under
-Apache-2.0. OWNER TO CONFIRM BEFORE A PUBLIC RELEASE: read the LICENSE files of both modules at the
-pinned tag (`termux` in `android/gradle/libs.versions.toml`).
+Apache-2.0 (accepted by the owner on 2026-12-13, based on the termux-app LICENSE.md exception).
 
 **NOTICE files.** No bundled Apache-2.0 component is known to ship a NOTICE file that must be
 repeated; check the merged assets of a release APK again when versions change.
