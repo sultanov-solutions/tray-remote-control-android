@@ -12,11 +12,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.trc_core.KeyKind
+import uniffi.trc_core.KeySigner
 import uniffi.trc_core.MachineInfo
+import uniffi.trc_core.PhoneKey
 import uniffi.trc_core.PollResult
 import uniffi.trc_core.SshException
 import uniffi.trc_core.parseSettings
 import uniffi.trc_core.poll
+import uniffi.trc_core.publicKeyOf
+import java.util.Base64
 
 /** Состояние машины в списке. */
 sealed interface Row {
@@ -31,7 +36,8 @@ data class UiState(
     val settings: String? = null,
     val machines: List<MachineInfo> = emptyList(),
     val problems: List<String> = emptyList(),
-    val hasKey: Boolean = false,
+    val keys: List<KeyInfo> = emptyList(),
+    val defaultKey: String? = null,
     val fingerprints: Map<String, String> = emptyMap(),
     val rows: Map<String, Row> = emptyMap(),
     val prompts: List<TrustPrompt> = emptyList(),
@@ -43,11 +49,24 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     val state: StateFlow<UiState> = _s
     private val jobs = HashMap<String, Job>()
 
+    /** Подписывает аппаратными ключами по просьбе ядра; закрытый ключ остаётся в Keystore. */
+    private val signer = object : KeySigner {
+        override fun sign(keyName: String, data: ByteArray): ByteArray {
+            val k = repo.keys().firstOrNull { it.hardware && it.name == keyName } ?: throw SshException.Failed(app.getString(R.string.err_no_key))
+            return try { repo.sign(k.id, data) } catch (e: Exception) { throw SshException.Failed(e.message ?: e.toString()) }
+        }
+    }
+
     init {
-        _s.update { it.copy(hasKey = repo.hasKey(), fingerprints = repo.fingerprints()) }
+        // ключ первых версий (key.enc) переезжает в новое хранилище ключей под именем «imported»
+        try { repo.migrateOldKey { pem, pass -> runCatching { publicKeyOf(pem, pass) }.getOrNull()?.let { Triple(it.algorithm, it.line, it.fingerprint) } } } catch (e: Exception) { /* останется key.enc, попробуем при следующем запуске */ }
+        _s.update { it.copy(fingerprints = repo.fingerprints()) }
+        reloadKeys()
         applySettings(repo.settingsText())
         refreshAll()
     }
+
+    private fun reloadKeys() = _s.update { it.copy(keys = repo.keys(), defaultKey = repo.defaultKeyId()) }
 
     private fun applySettings(text: String?) {
         val sum = text?.let { parseSettings(it) }
@@ -70,9 +89,15 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun runPoll(id: String): Row {
         val st = _s.value
-        val (pem, pass) = try { repo.loadKey() } catch (e: Exception) { null } ?: return Row.Error(app.getString(R.string.err_no_key))
+        if (st.keys.isEmpty()) return Row.Error(app.getString(R.string.err_no_key))
+        val keys = st.keys.mapNotNull { k ->
+            val kind = if (k.hardware) KeyKind.Hardware(Base64.getDecoder().decode(k.blob))
+            else (try { repo.loadSecret(k.id) } catch (e: Exception) { null })?.let { (pem, pass) -> KeyKind.Imported(pem, pass) }
+            kind?.let { PhoneKey(k.name, it) }
+        }
         return try {
-            Row.Online(poll(st.settings ?: "", id, pem, pass, st.fingerprints))
+            val r = poll(st.settings ?: "", id, keys, st.keys.firstOrNull { it.id == st.defaultKey }?.name, signer, st.fingerprints)
+            if (r.online) Row.Online(r) else Row.Error(r.error)
         } catch (e: SshException.HostKeyUnknown) {
             val p = TrustPrompt(hostKey(e.host, e.port.toInt()), e.host, e.fingerprint, null)
             enqueue(p)
@@ -113,13 +138,51 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         toast(R.string.msg_settings_ok)
     }
 
-    fun importKey(uri: Uri, passphrase: String?) = viewModelScope.launch {
+    /** Ключ с таким именем можно завести/переименовать? (то же правило, что в диалоге) */
+    fun check(name: String, self: KeyInfo? = null) = checkKeyName(name, _s.value.keys.map { it.name }, self?.name)
+
+    /** Создаёт аппаратный ключ; ошибка (например, нет доступа к Keystore) - сообщением. */
+    fun createKey(name: String) = viewModelScope.launch {
+        if (check(name) != NameCheck.Ok) return@launch
+        try {
+            withContext(Dispatchers.IO) { repo.createKey(name) }
+            toast(R.string.msg_key_created)
+        } catch (e: Exception) {
+            toast(app.getString(R.string.msg_key_create_failed, e.message ?: e.toString()))
+        }
+        reloadKeys()
+        refreshAll()
+    }
+
+    fun importKey(uri: Uri, passphrase: String?, name: String) = viewModelScope.launch {
+        if (check(name) != NameCheck.Ok) return@launch
         val pem = withContext(Dispatchers.IO) { readText(uri) }
-        if (pem.isNullOrBlank()) return@launch toast(R.string.msg_key_bad)
-        withContext(Dispatchers.IO) { repo.saveKey(pem, passphrase) }
-        _s.update { it.copy(hasKey = true) }
+        // ядро разбирает ключ и достаёт открытую часть: так сразу видно и неверный формат, и неверную фразу-пароль
+        val pub = pem?.let { p -> withContext(Dispatchers.IO) { runCatching { publicKeyOf(p, passphrase) }.getOrNull() } }
+        if (pem.isNullOrBlank() || pub == null) return@launch toast(R.string.msg_key_bad)
+        withContext(Dispatchers.IO) { repo.importKey(name, pem, passphrase, pub.algorithm, pub.line, pub.fingerprint) }
+        reloadKeys()
         refreshAll()
         toast(R.string.msg_key_ok)
+    }
+
+    fun renameKey(k: KeyInfo, name: String) {
+        if (check(name, k) != NameCheck.Ok) return
+        repo.rename(k.id, name)
+        reloadKeys()
+        refreshAll() // ключ выбирается по имени: машины с этим именем в identity теперь могут получить другой ключ
+    }
+
+    fun deleteKey(k: KeyInfo) {
+        repo.delete(k.id)
+        reloadKeys()
+        refreshAll()
+    }
+
+    fun setDefaultKey(k: KeyInfo) {
+        repo.setDefault(k.id)
+        reloadKeys()
+        refreshAll()
     }
 
     /** Читает не больше 1 МБ: файл настроек и ключ намного меньше. */
@@ -129,7 +192,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         null
     }
 
-    private fun toast(res: Int) = Toast.makeText(app, res, Toast.LENGTH_SHORT).show()
+    private fun toast(res: Int) = toast(app.getString(res))
+    private fun toast(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
 
     private companion object {
         const val MAX_BYTES = 1 shl 20

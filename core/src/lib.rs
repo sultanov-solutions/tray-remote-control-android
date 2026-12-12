@@ -4,6 +4,7 @@
 #[macro_use]
 pub mod lang;
 pub mod config;
+pub mod keys;
 pub mod kube;
 pub mod poll;
 pub mod ssh_text;
@@ -82,21 +83,93 @@ pub struct PollResult {
     pub containers: Vec<NamedState>,
 }
 
+/// Ключ телефона для входа. Закрытая часть аппаратного ключа ядру недоступна: оно знает только открытую.
+#[derive(uniffi::Enum)]
+pub enum KeyKind {
+    /// Импортированный ключ (PEM / OpenSSH) с фразой-паролем или без.
+    Imported { pem: String, passphrase: Option<String> },
+    /// ECDSA P-256 в хранилище Android: `public_blob` - открытый ключ в бинарном виде SSH.
+    Hardware { public_blob: Vec<u8> },
+}
+
+#[derive(uniffi::Record)]
+pub struct PhoneKey {
+    pub name: String,
+    pub kind: KeyKind,
+}
+
+/// Подписывает аппаратным ключом `key_name`. Возвращает подпись ECDSA в DER (так её отдаёт Android).
+#[uniffi::export(with_foreign)]
+pub trait KeySigner: Send + Sync {
+    fn sign(&self, key_name: String, data: Vec<u8>) -> Result<Vec<u8>, transport::SshError>;
+}
+
+/// Открытая часть ключа для показа и `authorized_keys`: строка OpenSSH без комментария и отпечаток.
+#[derive(uniffi::Record)]
+pub struct PublicKeyInfo {
+    pub algorithm: String,
+    pub line: String,
+    pub fingerprint: String,
+}
+
+/// Открытый ключ импортированного закрытого ключа; ошибка - неверный формат или фраза-пароль.
+#[uniffi::export]
+pub fn public_key_of(pem: String, passphrase: Option<String>) -> Result<PublicKeyInfo, transport::SshError> {
+    use russh::keys::ssh_key::{HashAlg, PublicKey};
+    let key = russh::keys::decode_secret_key(&pem, passphrase.as_deref().filter(|p| !p.is_empty())).map_err(|_| transport::bad_key())?;
+    let public = PublicKey::from(key.public_key().key_data().clone());
+    let line = public.to_openssh().map_err(|e| transport::SshError::Failed { text: e.to_string() })?;
+    let algorithm = match public.algorithm().as_str() {
+        "ssh-ed25519" => "Ed25519".to_string(),
+        "ecdsa-sha2-nistp256" => "ECDSA P-256".to_string(),
+        "ecdsa-sha2-nistp384" => "ECDSA P-384".to_string(),
+        "ecdsa-sha2-nistp521" => "ECDSA P-521".to_string(),
+        "ssh-rsa" => "RSA".to_string(),
+        other => other.to_string(),
+    };
+    Ok(PublicKeyInfo { algorithm, line, fingerprint: public.fingerprint(HashAlg::Sha256).to_string() })
+}
+
+/// Машина «недоступна» с причиной.
+fn offline(error: String) -> PollResult {
+    PollResult { online: false, error, host_name: String::new(), os: String::new(), cpus: 0, load1: 0.0, has_load: false, uptime_s: None, mem_gb: 0.0, mem_free_gb: 0.0, disk_gb: 0.0, disk_free_gb: 0.0, services: vec![], containers: vec![] }
+}
+
 /// Опрашивает машину `machine_id` из настроек. `fingerprints`: отпечатки ключей хостов по ключу
-/// `host:port` (у машины и у её машины входа). Вход через `jump` идёт тем же ключом, что и на самой
-/// машине: имена файлов ключей из настроек (`identity`) на телефоне не разрешаются, пока ключ один на всех.
+/// `host:port` (у машины и у её машины входа). Ключ для машины: одноимённый ключ телефона, если в
+/// `identity` указано имя ключа из раздела `keys` настроек, иначе `default_key`; так же выбирается ключ
+/// машины входа (если она есть в настройках). Нет ключа - `online = false` с понятным текстом.
 /// Неизвестный или изменившийся ключ хоста - ошибка (вход не выполняется); прочие сбои - `online = false`.
 #[uniffi::export]
-pub fn poll(settings_text: String, machine_id: String, key_pem: String, passphrase: Option<String>, fingerprints: std::collections::HashMap<String, String>) -> Result<PollResult, transport::SshError> {
+pub fn poll(settings_text: String, machine_id: String, keys: Vec<PhoneKey>, default_key: Option<String>, signer: std::sync::Arc<dyn KeySigner>, fingerprints: std::collections::HashMap<String, String>) -> Result<PollResult, transport::SshError> {
     use transport::{Auth, Hop, Session, SshError, Target};
     let cfg = config::Config::from_text(&settings_text);
     let find = |id: &str| cfg.machines.iter().find(|m| m.id == id && !m.local);
     let m = find(&machine_id).ok_or_else(|| SshError::Failed { text: tr!("машины {machine_id} нет в настройках", "there is no machine {machine_id} in the settings") })?;
-    let auth = Auth { key: key_pem.into_bytes(), passphrase };
+    let auth_for = |id: &str| -> Option<Auth> {
+        let wanted = keys::tray_key_name(&settings_text, id);
+        let k = keys::pick(&keys, |k| &k.name, wanted.as_deref(), default_key.as_deref())?;
+        Some(match &k.kind {
+            KeyKind::Imported { pem, passphrase } => Auth::Key { key: pem.clone().into_bytes(), passphrase: passphrase.clone() },
+            KeyKind::Hardware { public_blob } => {
+                let (signer, name) = (signer.clone(), k.name.clone());
+                Auth::External { public: public_blob.clone(), sign: std::sync::Arc::new(move |data| signer.sign(name.clone(), data).map_err(|e| e.to_string())) }
+            }
+        })
+    };
     let target = |m: &config::Machine| Target { host: m.host.clone(), port: m.port, user: m.user.clone() };
     let fp = |m: &config::Machine| fingerprints.get(&format!("{}:{}", m.host, m.port)).cloned();
-    let jump: Option<Hop> = if m.jump.is_empty() { None } else { find(&m.jump).map(|j| (target(j), auth.clone(), fp(j))) };
-    let offline = |error: String| PollResult { online: false, error, host_name: String::new(), os: String::new(), cpus: 0, load1: 0.0, has_load: false, uptime_s: None, mem_gb: 0.0, mem_free_gb: 0.0, disk_gb: 0.0, disk_free_gb: 0.0, services: vec![], containers: vec![] };
+    let no_key = || tr!("нет ключа: создайте или импортируйте его на экране «Ключи»", "no key: create or import one on the Keys screen");
+    let Some(auth) = auth_for(&machine_id) else { return Ok(offline(no_key())) };
+    let jump: Option<Hop> = match find(&m.jump) {
+        _ if m.jump.is_empty() => None,
+        Some(j) => match auth_for(&j.id) {
+            Some(a) => Some((target(j), a, fp(j))),
+            None => return Ok(offline(no_key())),
+        },
+        // машины входа нет в настройках: как раньше, идём напрямую
+        None => None,
+    };
     let session = match Session::connect(&target(m), &auth, fp(m).as_deref(), jump.as_ref()) {
         Ok(s) => s,
         Err(SshError::Failed { text }) => return Ok(offline(text)),

@@ -1,21 +1,35 @@
 package solutions.sultanov.trc
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.File
+import java.security.KeyPair
+import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.SecureRandom
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+/** Ключ телефона. `line` - открытый ключ OpenSSH без комментария, `blob` - он же в бинарном виде (base64; только у аппаратных). */
+data class KeyInfo(val id: String, val name: String, val hardware: Boolean, val algorithm: String, val line: String, val fingerprint: String, val blob: String)
 
 /** Файлы, настройки и Keystore приложения. Всё лежит в закрытом хранилище приложения. */
 class Repo(ctx: Context) {
     private val dir = ctx.filesDir
     private val prefs = ctx.getSharedPreferences("trusted_hosts", Context.MODE_PRIVATE)
     private val settingsFile = File(dir, "settings.json")
-    private val keyFile = File(dir, "key.enc")
+    private val keyFile = File(dir, "key.enc") // единственный ключ первых версий, см. migrateOldKey
 
     fun settingsText(): String? = if (settingsFile.exists()) settingsFile.readText() else null
 
@@ -30,20 +44,109 @@ class Repo(ctx: Context) {
     fun trust(key: String, fingerprint: String) = prefs.edit().putString(key, fingerprint).apply()
     fun forget(key: String) = prefs.edit().remove(key).apply()
 
-    fun hasKey() = keyFile.exists()
+    // ---- ключи телефона ----
+    // Список ключей и ключ по умолчанию лежат в закрытых настройках приложения; закрытая часть - либо в
+    // Keystore (созданные ключи, не извлекается), либо в файле keys/<id>.enc под ключом-обёрткой (импортированные).
+    // Ни один закрытый ключ не показывается, не экспортируется и не отдаётся другим приложениям.
 
-    /** Ключ и фраза-пароль шифруются AES-256-GCM ключом из Keystore; на диске IV + шифртекст. */
-    fun saveKey(pem: String, passphrase: String?) {
-        val c = Cipher.getInstance(AES).apply { init(Cipher.ENCRYPT_MODE, wrapKey()) }
-        // PEM не содержит NUL: он отделяет фразу-пароль
-        val plain = (pem + (passphrase?.let { "\u0000$it" } ?: "")).toByteArray()
-        keyFile.writeBytes(c.iv + c.doFinal(plain))
+    private val keyPrefs = ctx.getSharedPreferences("trc_keys", Context.MODE_PRIVATE)
+    private val keysDir = File(dir, "keys")
+
+    fun keys(): List<KeyInfo> {
+        val arr = JSONArray(keyPrefs.getString("list", "[]"))
+        return (0 until arr.length()).map { arr.getJSONObject(it).let { o -> KeyInfo(o.getString("id"), o.getString("name"), o.getBoolean("hw"), o.getString("alg"), o.getString("line"), o.getString("fp"), o.optString("blob")) } }
+    }
+
+    fun defaultKeyId(): String? = keyPrefs.getString("default", null)?.takeIf { id -> keys().any { it.id == id } } ?: keys().firstOrNull()?.id
+
+    fun setDefault(id: String) = keyPrefs.edit().putString("default", id).apply()
+
+    private fun saveKeys(list: List<KeyInfo>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("hw", it.hardware).put("alg", it.algorithm).put("line", it.line).put("fp", it.fingerprint).put("blob", it.blob)) }
+        keyPrefs.edit().putString("list", arr.toString()).apply()
+    }
+
+    private fun add(k: KeyInfo) {
+        val first = keys().isEmpty()
+        saveKeys(keys() + k)
+        if (first) setDefault(k.id)
+    }
+
+    fun rename(id: String, name: String) = saveKeys(keys().map { if (it.id == id) it.copy(name = name) else it })
+
+    fun delete(id: String) {
+        val k = keys().firstOrNull { it.id == id } ?: return
+        val wasDefault = defaultKeyId() == id
+        if (k.hardware) ks().deleteEntry(alias(id)) else File(keysDir, "$id.enc").delete()
+        val rest = keys().filter { it.id != id }
+        saveKeys(rest)
+        if (wasDefault) rest.firstOrNull()?.let { setDefault(it.id) } ?: keyPrefs.edit().remove("default").apply()
+    }
+
+    /** Создаёт ключ ECDSA P-256 в Keystore: StrongBox, если он есть, иначе TEE. Закрытая часть не покидает хранилище. */
+    fun createKey(name: String): KeyInfo {
+        val id = newId()
+        fun generate(strongBox: Boolean): KeyPair {
+            val spec = KeyGenParameterSpec.Builder(alias(id), KeyProperties.PURPOSE_SIGN)
+                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                .setDigests(KeyProperties.DIGEST_SHA256)
+                .apply { if (strongBox) setIsStrongBoxBacked(true) }
+                .build()
+            return KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply { initialize(spec) }.generateKeyPair()
+        }
+        // StrongBoxUnavailableException есть только с API 28; ловим её родителя и пробуем обычное хранилище
+        val pair = (if (Build.VERSION.SDK_INT >= 28) runCatching { generate(true) }.getOrNull() else null) ?: generate(false)
+        val w = (pair.public as ECPublicKey).w
+        val blob = ecdsaP256Blob(w.affineX, w.affineY)
+        val k = KeyInfo(id, name, true, "ECDSA P-256", openSshKey(blob), fingerprintOf(blob), Base64.getEncoder().encodeToString(blob))
+        add(k)
+        return k
+    }
+
+    /** Подпись SHA-256 + ECDSA ключом из Keystore; результат в DER. Закрытый ключ остаётся внутри хранилища. */
+    fun sign(id: String, data: ByteArray): ByteArray {
+        val key = ks().getKey(alias(id), null) as PrivateKey
+        return Signature.getInstance("SHA256withECDSA").apply { initSign(key); update(data) }.sign()
+    }
+
+    /** Сохраняет импортированный ключ (шифруется ключом-обёрткой); `pub` - его открытая часть, найденная ядром. */
+    fun importKey(name: String, pem: String, passphrase: String?, algorithm: String, line: String, fingerprint: String): KeyInfo {
+        val id = newId()
+        writeSecret(File(keysDir, "$id.enc"), pem, passphrase)
+        val k = KeyInfo(id, name, false, algorithm, line, fingerprint, "")
+        add(k)
+        return k
     }
 
     /** Расшифровывает только в памяти, для одного вызова `poll()`. */
-    fun loadKey(): Pair<String, String?>? {
-        if (!keyFile.exists()) return null
-        val b = keyFile.readBytes()
+    fun loadSecret(id: String): Pair<String, String?>? = File(keysDir, "$id.enc").takeIf { it.exists() }?.let { readSecret(it) }
+
+    /** Старый единственный ключ (key.enc) становится ключом `imported` и ключом по умолчанию. Файл тот же, формат тот же. */
+    fun migrateOldKey(derive: (pem: String, pass: String?) -> Triple<String, String, String>?) {
+        if (!keyFile.exists()) return
+        val id = newId()
+        val info = runCatching { readSecret(keyFile) }.getOrNull()?.let { (pem, pass) -> derive(pem, pass) }
+        keysDir.mkdirs()
+        check(keyFile.renameTo(File(keysDir, "$id.enc"))) { "rename failed" }
+        add(KeyInfo(id, "imported", false, info?.first ?: "?", info?.second ?: "", info?.third ?: "", ""))
+    }
+
+    private fun newId() = ByteArray(8).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+    private fun alias(id: String) = "trc-ssh-$id"
+    private fun ks() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    /** Ключ и фраза-пароль шифруются AES-256-GCM ключом из Keystore; на диске IV + шифртекст. */
+    private fun writeSecret(f: File, pem: String, passphrase: String?) {
+        keysDir.mkdirs()
+        val c = Cipher.getInstance(AES).apply { init(Cipher.ENCRYPT_MODE, wrapKey()) }
+        // PEM не содержит NUL: он отделяет фразу-пароль
+        val plain = (pem + (passphrase?.let { "\u0000$it" } ?: "")).toByteArray()
+        f.writeBytes(c.iv + c.doFinal(plain))
+    }
+
+    private fun readSecret(f: File): Pair<String, String?> {
+        val b = f.readBytes()
         val c = Cipher.getInstance(AES).apply { init(Cipher.DECRYPT_MODE, wrapKey(), GCMParameterSpec(128, b, 0, IV_LEN)) }
         val s = String(c.doFinal(b, IV_LEN, b.size - IV_LEN))
         val i = s.indexOf('\u0000')
@@ -51,7 +154,7 @@ class Repo(ctx: Context) {
     }
 
     private fun wrapKey(): SecretKey {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val ks = ks()
         (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
         val g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         g.init(

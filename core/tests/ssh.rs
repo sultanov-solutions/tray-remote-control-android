@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
+use std::sync::Arc;
 use trc_core::transport::{poll_machine, Auth, Session, SshError, Target};
+use trc_core::{KeyKind, KeySigner, PhoneKey};
 
 /// Гасит запущенные sshd при выходе из теста, в том числе при панике.
 struct Sshd(Vec<Child>);
@@ -86,7 +88,7 @@ fn ssh_transport_end_to_end() {
     let me = user();
     let t1 = Target { host: "127.0.0.1".into(), port: port1, user: me.clone() };
     let t2 = Target { host: "127.0.0.1".into(), port: port2, user: me.clone() };
-    let auth = Auth { key: std::fs::read(&client).unwrap(), passphrase: None };
+    let auth = Auth::Key { key: std::fs::read(&client).unwrap(), passphrase: None };
 
     // отпечаток для диалога «доверять?»
     assert_eq!(trc_core::transport::host_fingerprint("127.0.0.1", port1).unwrap(), fp1);
@@ -131,7 +133,7 @@ fn ssh_transport_end_to_end() {
     s.close();
 
     // 5. ключ не принят: понятная фраза
-    let bad = Auth { key: std::fs::read(&other).unwrap(), passphrase: None };
+    let bad = Auth::Key { key: std::fs::read(&other).unwrap(), passphrase: None };
     match Session::connect(&t1, &bad, Some(&fp1), None) {
         Err(SshError::Failed { text }) => assert!(text.contains("not accepted"), "{text}"),
         other => panic!("expected Failed, got {:?}", other.err()),
@@ -159,10 +161,123 @@ fn ssh_transport_end_to_end() {
     );
     let key = std::fs::read_to_string(&client).unwrap();
     let fps = std::collections::HashMap::from([(format!("127.0.0.1:{port1}"), fp1.clone()), (format!("127.0.0.1:{port2}"), fp2.clone())]);
-    let r = trc_core::poll(settings.clone(), "dev".into(), key.clone(), None, fps).unwrap();
+    let keys = || vec![PhoneKey { name: "imported".into(), kind: KeyKind::Imported { pem: key.clone(), passphrase: None } }];
+    let r = trc_core::poll(settings.clone(), "dev".into(), keys(), Some("imported".into()), Arc::new(NoSigner), fps).unwrap();
     assert!(r.online && !r.host_name.is_empty(), "{}", r.error);
-    let r = trc_core::poll(settings, "dev".into(), key, None, std::collections::HashMap::new());
+    let r = trc_core::poll(settings.clone(), "dev".into(), keys(), Some("imported".into()), Arc::new(NoSigner), std::collections::HashMap::new());
     assert!(matches!(r, Err(SshError::HostKeyUnknown { .. })));
+    // ключей нет вовсе: понятная фраза, до сети дело не доходит
+    let r = trc_core::poll(settings, "dev".into(), vec![], None, Arc::new(NoSigner), std::collections::HashMap::new()).unwrap();
+    assert!(!r.online && r.error.contains("no key"), "{}", r.error);
+}
+
+/// Подписывающий, которого не должны вызывать (нет аппаратных ключей).
+struct NoSigner;
+impl KeySigner for NoSigner {
+    fn sign(&self, _: String, _: Vec<u8>) -> Result<Vec<u8>, SshError> {
+        panic!("no hardware key expected")
+    }
+}
+
+/// Программный «Keystore»: подписывает ключом P-256 и отдаёт DER, как Android.
+struct SoftSigner(Vec<(String, p256::ecdsa::SigningKey)>);
+impl KeySigner for SoftSigner {
+    fn sign(&self, name: String, data: Vec<u8>) -> Result<Vec<u8>, SshError> {
+        use p256::ecdsa::signature::Signer;
+        let (_, k) = self.0.iter().find(|(n, _)| *n == name).ok_or(SshError::Failed { text: "no such key".into() })?;
+        let sig: p256::ecdsa::Signature = k.sign(&data);
+        Ok(sig.to_der().as_bytes().to_vec())
+    }
+}
+
+/// Блок открытого ключа так, как его строит приложение: string alg, string curve, string точка (0x04||X||Y).
+fn blob_from_point(q: &[u8]) -> Vec<u8> {
+    let mut o = Vec::new();
+    for part in [&b"ecdsa-sha2-nistp256"[..], b"nistp256", q] {
+        o.extend((part.len() as u32).to_be_bytes());
+        o.extend(part);
+    }
+    o
+}
+
+/// Ключ ECDSA P-256 от ssh-keygen: (программный ключ, открытая строка `ssh-keygen -y`, блок из точки).
+fn ecdsa_key(file: &Path) -> (p256::ecdsa::SigningKey, String, Vec<u8>) {
+    let st = Command::new("ssh-keygen").args(["-q", "-t", "ecdsa", "-b", "256", "-N", "", "-C", "trc-test", "-f"]).arg(file).status().unwrap();
+    assert!(st.success());
+    let pk = russh::keys::decode_secret_key(&std::fs::read_to_string(file).unwrap(), None).unwrap();
+    let russh::keys::ssh_key::private::KeypairData::Ecdsa(russh::keys::ssh_key::private::EcdsaKeypair::NistP256 { private, public }) = pk.key_data().clone() else { panic!("not P-256") };
+    let sk = p256::ecdsa::SigningKey::from_slice(private.as_slice()).unwrap();
+    let y = Command::new("ssh-keygen").arg("-y").arg("-f").arg(file).output().unwrap();
+    let line = String::from_utf8(y.stdout).unwrap().split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    (sk, line, blob_from_point(public.as_bytes()))
+}
+
+#[test]
+#[ignore = "needs sshd and ssh-keygen (build container); run: docker/build.sh test"]
+fn ecdsa_external_signer() {
+    trc_core::lang::pin("en");
+    let dir = std::env::temp_dir().join(format!("trc-ssh-ecdsa-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = scopeguard(dir.clone());
+
+    let (hw, hw_line, hw_blob) = ecdsa_key(&dir.join("hw"));
+    let (other, _, other_blob) = ecdsa_key(&dir.join("other"));
+    // наш блок открытого ключа даёт ту же строку, что `ssh-keygen -y`
+    let ours = russh::keys::ssh_key::PublicKey::from_bytes(&hw_blob).unwrap().to_openssh().unwrap();
+    assert_eq!(ours, hw_line);
+
+    let soft = Arc::new(SoftSigner(vec![("Work".into(), hw), ("stranger".into(), other)]));
+    let (ed, ed_pub) = (dir.join("ed"), dir.join("ed.pub"));
+    keygen(&ed);
+    // на машине a доверен только ECDSA-ключ, на b только ed25519
+    let (auth_a, auth_b) = (dir.join("auth_a"), dir.join("auth_b"));
+    std::fs::copy(dir.join("hw.pub"), &auth_a).unwrap();
+    std::fs::copy(&ed_pub, &auth_b).unwrap();
+    let (s1, port_a, host_a) = start_sshd(&dir, "a", &auth_a);
+    let (s2, port_b, host_b) = start_sshd(&dir, "b", &auth_b);
+    let _guard = Sshd(vec![s1, s2]);
+    let (fpa, fpb) = (fingerprint_of(&host_a.with_extension("pub")), fingerprint_of(&host_b.with_extension("pub")));
+    let me = user();
+
+    // 1. транспорт напрямую: подпись снаружи, вход проходит; чужая подпись - «ключ не принят»
+    let ta = Target { host: "127.0.0.1".into(), port: port_a, user: me.clone() };
+    let ext = |name: &str, blob: &[u8]| {
+        let (s, n) = (soft.clone(), name.to_string());
+        Auth::External { public: blob.to_vec(), sign: Arc::new(move |d| s.sign(n.clone(), d).map_err(|e| e.to_string())) }
+    };
+    let s = Session::connect(&ta, &ext("Work", &hw_blob), Some(&fpa), None).unwrap();
+    assert_eq!(s.exec("echo ecdsa", None, Duration::from_secs(10), 1000).out, "ecdsa\n");
+    s.close();
+    // открытый ключ чужой, подпись нашего: sshd подпись отвергает
+    match Session::connect(&ta, &ext("Work", &other_blob), Some(&fpa), None) {
+        Err(SshError::Failed { text }) => assert!(text.contains("not accepted"), "{text}"),
+        other => panic!("expected Failed, got {:?}", other.err()),
+    }
+
+    // 2. poll(): ключ выбирается по имени из `identity`, иначе по умолчанию
+    let keys = || {
+        vec![
+            PhoneKey { name: "Imported".into(), kind: KeyKind::Imported { pem: std::fs::read_to_string(&ed).unwrap(), passphrase: None } },
+            PhoneKey { name: "Work".into(), kind: KeyKind::Hardware { public_blob: hw_blob.clone() } },
+        ]
+    };
+    let settings = format!(
+        r#"{{ "keys": {{ "work": "{}" }}, "machines": {{
+            "a": {{ "host": "127.0.0.1", "port": {port_a}, "user": "{me}", "identity": "work" }},
+            "b": {{ "host": "127.0.0.1", "port": {port_b}, "user": "{me}" }},
+            "wrong": {{ "host": "127.0.0.1", "port": {port_b}, "user": "{me}", "identity": "work" }} }} }}"#,
+        dir.join("hw").display()
+    );
+    let fps = std::collections::HashMap::from([(format!("127.0.0.1:{port_a}"), fpa), (format!("127.0.0.1:{port_b}"), fpb)]);
+    let run = |id: &str| trc_core::poll(settings.clone(), id.into(), keys(), Some("imported".into()), soft.clone(), fps.clone()).unwrap();
+    let r = run("a");
+    assert!(r.online, "a: {}", r.error);
+    let r = run("b");
+    assert!(r.online, "b: {}", r.error);
+    // машина b доверяет только ed25519, а для identity "work" берётся ECDSA: отказ
+    let r = run("wrong");
+    assert!(!r.online && r.error.contains("not accepted"), "{}", r.error);
 }
 
 /// Стирает временную папку при выходе из теста.

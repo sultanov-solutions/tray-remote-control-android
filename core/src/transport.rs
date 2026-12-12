@@ -50,11 +50,44 @@ pub struct Target {
     pub user: String,
 }
 
-/// Вход по закрытому ключу в формате OpenSSH (или PEM/PPK), с фразой-паролем или без.
+/// Подпись ключом в аппаратном хранилище: по данным отдаёт подпись ECDSA в DER (или текст ошибки).
+pub type SignFn = Arc<dyn Fn(Vec<u8>) -> Result<Vec<u8>, String> + Send + Sync>;
+
+/// Как входить: закрытым ключом в формате OpenSSH (или PEM/PPK) с фразой-паролем или без, либо
+/// ключом ECDSA P-256, закрытая часть которого не покидает хранилище телефона.
 #[derive(Clone)]
-pub struct Auth {
-    pub key: Vec<u8>,
-    pub passphrase: Option<String>,
+pub enum Auth {
+    Key { key: Vec<u8>, passphrase: Option<String> },
+    /// `public` - открытый ключ в бинарном виде SSH; подпись делает `sign`.
+    External { public: Vec<u8>, sign: SignFn },
+}
+
+/// Подписывает запросы russh внешним ключом: russh отдаёт данные, ждёт их же с дописанной подписью.
+struct External(SignFn);
+
+enum SignErr {
+    Send,
+    Sign(String),
+}
+
+impl From<russh::SendError> for SignErr {
+    fn from(_: russh::SendError) -> Self {
+        SignErr::Send
+    }
+}
+
+impl russh::Signer for External {
+    type Error = SignErr;
+
+    async fn auth_sign(&mut self, _key: &russh::keys::agent::AgentIdentity, _hash: Option<HashAlg>, mut data: Vec<u8>) -> Result<Vec<u8>, SignErr> {
+        // вызов в Kotlin блокирующий (в будущем может ждать пальца): не занимаем поток runtime
+        let (sign, d) = (self.0.clone(), data.clone());
+        let der = tokio::task::spawn_blocking(move || sign(d)).await.map_err(|e| SignErr::Sign(e.to_string()))?.map_err(SignErr::Sign)?;
+        let blob = crate::keys::der_to_ssh_signature(&der).ok_or_else(|| SignErr::Sign("bad signature".into()))?;
+        data.extend((blob.len() as u32).to_be_bytes());
+        data.extend(blob);
+        Ok(data)
+    }
 }
 
 /// Одна ступень входа: куда, чем и какой отпечаток ключа хоста ожидаем (`SHA256:...`).
@@ -122,18 +155,29 @@ where
         return Err(e);
     }
     let Some(auth) = auth else { return Ok(handle) };
-    let text = String::from_utf8(auth.key.clone()).map_err(|_| bad_key())?;
-    let key = decode_secret_key(&text, auth.passphrase.as_deref().filter(|p| !p.is_empty())).map_err(|_| bad_key())?;
-    let hash = if key.algorithm().is_rsa() { handle.best_supported_rsa_hash().await.map_err(|e| failed(&e.to_string()))?.flatten() } else { None };
-    let res = handle.authenticate_publickey(t.user.clone(), PrivateKeyWithHashAlg::new(Arc::new(key), hash)).await;
+    let res = match auth {
+        Auth::Key { key, passphrase } => {
+            let text = String::from_utf8(key.clone()).map_err(|_| bad_key())?;
+            let key = decode_secret_key(&text, passphrase.as_deref().filter(|p| !p.is_empty())).map_err(|_| bad_key())?;
+            let hash = if key.algorithm().is_rsa() { handle.best_supported_rsa_hash().await.map_err(|e| failed(&e.to_string()))?.flatten() } else { None };
+            handle.authenticate_publickey(t.user.clone(), PrivateKeyWithHashAlg::new(Arc::new(key), hash)).await.map_err(|e| e.to_string())
+        }
+        Auth::External { public, sign } => {
+            let key = russh::keys::ssh_key::PublicKey::from_bytes(public).map_err(|_| bad_key())?;
+            handle.authenticate_publickey_with(t.user.clone(), key, None, &mut External(sign.clone())).await.map_err(|e| match e {
+                SignErr::Send => "connection closed".to_string(),
+                SignErr::Sign(s) => s,
+            })
+        }
+    };
     match res {
         Ok(r) if r.success() => Ok(handle),
         Ok(_) => Err(failed("permission denied")),
-        Err(e) => Err(host_err(&seen, &expected).unwrap_or_else(|| failed(&e.to_string()))),
+        Err(e) => Err(host_err(&seen, &expected).unwrap_or_else(|| failed(&e))),
     }
 }
 
-fn bad_key() -> SshError {
+pub fn bad_key() -> SshError {
     SshError::Failed { text: crate::lang::t("не удалось прочитать ключ: неверный формат или фраза-пароль", "could not read the key: wrong format or passphrase").into() }
 }
 

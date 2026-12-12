@@ -6,3 +6,4 @@
 - Repository skeleton: `core/` (trc-core with `lang`, UniFFI), `android/` (Compose app showing the core version), build container, CI.
 - Core: settings parsing and validation (`config`) and the machine poll script and answer parser (`poll`) copied from the tray; Kotlin gets `parse_settings` and `set_language`.
 - Core: SSH transport on russh (ring backend): host-key check before login, jump host, `exec` with output cap and timeout, `poll_machine`; Kotlin gets `host_fingerprint` and `poll`. Integration test against a temporary sshd in the build container.
+- SSH key manager: up to 10 named keys; created keys are ECDSA P-256 in the Android Keystore (StrongBox if present) and sign through a UniFFI callback (russh `authenticate_publickey_with`), imported keys stay encrypted with the Keystore wrap key; the key for a machine is the phone key named like the tray key in `identity`, else the default key. Old `key.enc` migrates to a key named `imported`.

@@ -32,9 +32,10 @@ class MainActivity : ComponentActivity() {
                 val vm: MainViewModel = viewModel()
                 val nav = rememberNavController()
                 NavHost(nav, startDestination = "machines") {
-                    composable("machines") { MachinesScreen(vm, { nav.navigate("machine/${Uri.encode(it)}") }, { nav.navigate("settings") }) }
+                    composable("machines") { MachinesScreen(vm, { nav.navigate("machine/${Uri.encode(it)}") }, { nav.navigate("settings") }, { nav.navigate("keys") }) }
                     composable("machine/{id}") { MachineScreen(vm, it.arguments?.getString("id").orEmpty()) { nav.popBackStack() } }
-                    composable("settings") { SettingsScreen(vm) { nav.popBackStack() } }
+                    composable("settings") { SettingsScreen(vm, { nav.navigate("keys") }) { nav.popBackStack() } }
+                    composable("keys") { KeysScreen(vm) { nav.popBackStack() } }
                 }
                 TrustDialogs(vm)
             }

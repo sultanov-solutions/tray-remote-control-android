@@ -1,6 +1,5 @@
 package solutions.sultanov.trc
 
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -33,7 +31,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,43 +46,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import uniffi.trc_core.PollResult
 
 private val Green = Color(0xFF2E9E4F)
 
-/** Кнопки импорта (системный выбор файла) и диалог фразы-пароля; общие для «Машин» и «Настроек». */
+/** Кнопка импорта настроек (системный выбор файла); общая для «Машин» и «Настроек». */
 @Composable
-private fun ImportHost(vm: MainViewModel, content: @Composable (importSettings: () -> Unit, importKey: () -> Unit) -> Unit) {
-    var keyUri by remember { mutableStateOf<Uri?>(null) }
+private fun ImportHost(vm: MainViewModel, content: @Composable (importSettings: () -> Unit) -> Unit) {
     val pickSettings = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> u?.let { vm.importSettings(it) } }
-    val pickKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { keyUri = it }
-    content({ pickSettings.launch(arrayOf("*/*")) }, { pickKey.launch(arrayOf("*/*")) })
-    keyUri?.let { uri ->
-        var pass by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { keyUri = null },
-            title = { Text(stringResource(R.string.pass_title)) },
-            text = {
-                OutlinedTextField(
-                    pass, { pass = it }, singleLine = true, label = { Text(stringResource(R.string.pass_hint)) },
-                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                )
-            },
-            confirmButton = { TextButton({ vm.importKey(uri, pass.ifEmpty { null }); keyUri = null }) { Text(stringResource(R.string.save)) } },
-            dismissButton = { TextButton({ keyUri = null }) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
+    content { pickSettings.launch(arrayOf("*/*")) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onSettings: () -> Unit) {
+fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onSettings: () -> Unit, onKeys: () -> Unit) {
     val s by vm.state.collectAsState()
     var menu by remember { mutableStateOf(false) }
-    ImportHost(vm) { importSettings, importKey ->
+    ImportHost(vm) { importSettings ->
         Scaffold(topBar = {
             TopAppBar(title = { Text(stringResource(R.string.app_label)) }, actions = {
                 IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.menu)) }
@@ -100,7 +78,7 @@ fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onSettings: () -
                     when {
                         s.settings == null || s.machines.isEmpty() ->
                             item { Empty(stringResource(if (s.settings == null) R.string.empty_settings else R.string.empty_machines), R.string.import_settings, importSettings) }
-                        !s.hasKey -> item { Empty(stringResource(R.string.empty_key), R.string.import_key, importKey) }
+                        s.keys.isEmpty() -> item { Empty(stringResource(R.string.empty_key), R.string.open_keys, onKeys) }
                         else -> items(s.machines, key = { it.id }) { m ->
                             MachineRow(m.label, s.rows[m.id] ?: Row.Polling) { onOpen(m.id) }
                             HorizontalDivider()
@@ -210,7 +188,7 @@ private fun svcState(s: String) = when (s) {
 }
 
 @Composable
-private fun Header(res: Int) = Text(stringResource(res), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
+internal fun Header(res: Int) = Text(stringResource(res), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
 
 @Composable
 private fun Fact(res: Int, value: String) = Fact(stringResource(res), value)
@@ -224,18 +202,17 @@ private fun Fact(name: String, value: String) = LRow(Modifier.fillMaxWidth(), ho
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
+fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
-    ImportHost(vm) { importSettings, importKey ->
+    ImportHost(vm) { importSettings ->
         Scaffold(topBar = {
             TopAppBar(title = { Text(stringResource(R.string.settings)) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } })
         }) { pad ->
             LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item { Button(importSettings) { Text(stringResource(R.string.import_settings_file)) } }
                 item { Text(stringResource(if (s.settings == null) R.string.settings_none else R.string.settings_loaded, s.machines.size), style = MaterialTheme.typography.bodySmall) }
-                item { Button(importKey) { Text(stringResource(R.string.import_key)) } }
-                item { Text(stringResource(if (s.hasKey) R.string.key_saved else R.string.key_none), style = MaterialTheme.typography.bodySmall) }
-                item { Text(stringResource(R.string.key_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                item { Button(onKeys) { Text(stringResource(R.string.keys)) } }
+                item { Text(stringResource(R.string.keys_count, s.keys.size), style = MaterialTheme.typography.bodySmall) }
                 item { Header(R.string.trusted_hosts) }
                 if (s.fingerprints.isEmpty()) item { Text(stringResource(R.string.trusted_none), style = MaterialTheme.typography.bodySmall) }
                 items(s.fingerprints.toList().sortedBy { it.first }) { (k, fp) ->
