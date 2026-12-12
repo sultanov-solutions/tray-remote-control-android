@@ -7,6 +7,7 @@ pub mod config;
 pub mod kube;
 pub mod poll;
 pub mod ssh_text;
+pub mod transport;
 
 uniffi::setup_scaffolding!();
 
@@ -46,6 +47,64 @@ pub fn parse_settings(text: String) -> SettingsSummary {
 #[uniffi::export]
 pub fn set_language(code: String) {
     lang::set(&code);
+}
+
+/// Отпечаток ключа хоста (`SHA256:...`) для вопроса «доверять этой машине?»: соединяется, читает ключ,
+/// отключается, не входя.
+#[uniffi::export]
+pub fn host_fingerprint(host: String, port: u16) -> Result<String, transport::SshError> {
+    transport::host_fingerprint(&host, port)
+}
+
+/// Служба или контейнер на экране машины; `state`: у службы "on" / "starting" / "off", у контейнера - как у docker.
+#[derive(uniffi::Record)]
+pub struct NamedState {
+    pub name: String,
+    pub state: String,
+}
+
+/// Результат опроса для первого экрана. Если `online` ложно, причина в `error`, остальные поля пусты.
+#[derive(uniffi::Record)]
+pub struct PollResult {
+    pub online: bool,
+    pub error: String,
+    pub host_name: String,
+    pub os: String,
+    pub cpus: u32,
+    pub load1: f64,
+    pub has_load: bool,
+    pub uptime_s: Option<u64>,
+    pub services: Vec<NamedState>,
+    pub containers: Vec<NamedState>,
+}
+
+/// Опрашивает машину `machine_id` из настроек. `fingerprints`: отпечатки ключей хостов по ключу
+/// `host:port` (у машины и у её машины входа). Вход через `jump` идёт тем же ключом, что и на самой
+/// машине: имена файлов ключей из настроек (`identity`) на телефоне не разрешаются, пока ключ один на всех.
+/// Неизвестный или изменившийся ключ хоста - ошибка (вход не выполняется); прочие сбои - `online = false`.
+#[uniffi::export]
+pub fn poll(settings_text: String, machine_id: String, key_pem: String, passphrase: Option<String>, fingerprints: std::collections::HashMap<String, String>) -> Result<PollResult, transport::SshError> {
+    use transport::{Auth, Hop, Session, SshError, Target};
+    let cfg = config::Config::from_text(&settings_text);
+    let find = |id: &str| cfg.machines.iter().find(|m| m.id == id && !m.local);
+    let m = find(&machine_id).ok_or_else(|| SshError::Failed { text: tr!("машины {machine_id} нет в настройках", "there is no machine {machine_id} in the settings") })?;
+    let auth = Auth { key: key_pem.into_bytes(), passphrase };
+    let target = |m: &config::Machine| Target { host: m.host.clone(), port: m.port, user: m.user.clone() };
+    let fp = |m: &config::Machine| fingerprints.get(&format!("{}:{}", m.host, m.port)).cloned();
+    let jump: Option<Hop> = if m.jump.is_empty() { None } else { find(&m.jump).map(|j| (target(j), auth.clone(), fp(j))) };
+    let offline = |error: String| PollResult { online: false, error, host_name: String::new(), os: String::new(), cpus: 0, load1: 0.0, has_load: false, uptime_s: None, services: vec![], containers: vec![] };
+    let session = match Session::connect(&target(m), &auth, fp(m).as_deref(), jump.as_ref()) {
+        Ok(s) => s,
+        Err(SshError::Failed { text }) => return Ok(offline(text)),
+        Err(e) => return Err(e),
+    };
+    let st = match transport::poll_machine(&session, m) {
+        Ok(st) => st,
+        Err(e) => return Ok(offline(e)),
+    };
+    let services = m.services.iter().filter_map(|s| st.services.get(&s.id).map(|v| NamedState { name: s.label.clone(), state: format!("{:?}", v.state).to_lowercase() })).collect();
+    let containers = st.containers.iter().flatten().map(|c| NamedState { name: c.name.clone(), state: c.state.clone() }).collect();
+    Ok(PollResult { online: true, error: String::new(), host_name: st.name, os: st.os, cpus: st.cpus, load1: st.load1, has_load: st.has_load, uptime_s: st.uptime_s, services, containers })
 }
 
 #[cfg(test)]

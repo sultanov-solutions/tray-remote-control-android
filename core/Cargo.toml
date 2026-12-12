@@ -22,6 +22,14 @@ cli = ["uniffi/cli"]
 uniffi = "0.33"
 sys-locale = "0.3"
 serde_json = { version = "1", features = ["preserve_order"] }
+# Криптографию берём на ring, а не на aws-lc-rs (умолчание russh): aws-lc-rs тянет C-код и cmake для
+# каждой ABI Android, ring собирается cargo-ndk без лишнего. Набор шифров и обменов ключами - как в умолчании.
+russh = { version = "0.66", default-features = false, features = [
+    "ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh",
+    "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1",
+] }
+# Один runtime на процесс; потоков мало, время и сеть - всё, что нужно ядру
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time", "net", "io-util", "sync"] }
 
 [profile.release]
 opt-level = "z"      # размер важнее скорости

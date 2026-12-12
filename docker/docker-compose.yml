@@ -9,6 +9,7 @@ services:
     container_name: ANDROID_BUILDER
     working_dir: /work
     command: sleep infinity
+    init: true                                  # tini собирает завершившиеся процессы (sshd в тестах)
     restart: "no"
     volumes:
       - work:/work                              # sources and build output

@@ -35,5 +35,10 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-to
     && cargo install cargo-ndk --locked --version ${CARGO_NDK} \
     && rm -rf ${CARGO_HOME}/registry
 
+# Временный sshd и ssh-keygen для интеграционных тестов транспорта ядра (core/tests/ssh.rs). Отдельный слой в конце,
+# чтобы не пересобирать Android SDK. sshd не запускается сам: его поднимает только тест и сам же гасит.
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-server openssh-client \
+    && mkdir -p /run/sshd && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /work
 CMD ["sleep", "infinity"]

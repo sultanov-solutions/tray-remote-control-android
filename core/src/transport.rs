@@ -1,0 +1,285 @@
+//! SSH-транспорт ядра (russh): вход по ключу, проверка ключа хоста, вход через машину-прыжок,
+//! выполнение команд с ограничением вывода и времени. Снаружи - блокирующий API; внутри один
+//! runtime tokio на процесс, он создаётся при первом обращении.
+//!
+//! Ключ хоста проверяется ДО входа: без известного отпечатка или при несовпадении ключ не
+//! отправляется на машину. Доверять новому хосту (TOFU) или нет - решает приложение, не транспорт.
+
+use crate::config::Machine;
+use crate::poll;
+use russh::client::{self, Handle};
+use russh::keys::{decode_secret_key, ssh_key::HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::ChannelMsg;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Ошибка транспорта; её же отдаём в Kotlin.
+#[derive(Debug, uniffi::Error)]
+pub enum SshError {
+    /// Ключ хоста не известен: приложение показывает отпечаток и спрашивает, доверять ли.
+    HostKeyUnknown { host: String, fingerprint: String },
+    /// Ключ хоста не совпал с ожидаемым; вход не выполнялся.
+    HostKeyChanged { host: String, expected: String, got: String },
+    /// Всё остальное - готовая фраза для человека.
+    Failed { text: String },
+}
+
+impl std::fmt::Display for SshError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SshError::HostKeyUnknown { host, fingerprint } => write!(f, "{}", tr!("ключ хоста {host} не известен: {fingerprint}", "host key of {host} is unknown: {fingerprint}")),
+            SshError::HostKeyChanged { host, expected, got } => write!(f, "{}", tr!("ключ хоста {host} изменился: ожидали {expected}, получили {got}", "host key of {host} has changed: expected {expected}, got {got}")),
+            SshError::Failed { text } => f.write_str(text),
+        }
+    }
+}
+
+impl std::error::Error for SshError {}
+
+fn failed(raw: &str) -> SshError {
+    SshError::Failed { text: crate::ssh_text::explain(raw) }
+}
+
+#[derive(Clone)]
+pub struct Target {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+}
+
+/// Вход по закрытому ключу в формате OpenSSH (или PEM/PPK), с фразой-паролем или без.
+#[derive(Clone)]
+pub struct Auth {
+    pub key: Vec<u8>,
+    pub passphrase: Option<String>,
+}
+
+/// Одна ступень входа: куда, чем и какой отпечаток ключа хоста ожидаем (`SHA256:...`).
+pub type Hop = (Target, Auth, Option<String>);
+
+/// Результат проверки ключа хоста, общий для обработчика и вызывающего.
+#[derive(Default)]
+struct Seen {
+    fingerprint: Option<String>,
+    accepted: bool,
+}
+
+struct Check {
+    expected: Option<String>,
+    seen: Arc<Mutex<Seen>>,
+}
+
+impl client::Handler for Check {
+    type Error = russh::Error;
+
+    async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
+        // сертификаты хоста не поддерживаем: без отпечатка обычного ключа доверять нечему
+        let PublicKeyOrCertificate::PublicKey { key, .. } = key else { return Ok(false) };
+        let fp = key.fingerprint(HashAlg::Sha256).to_string();
+        let ok = self.expected.as_deref() == Some(fp.as_str());
+        *self.seen.lock().unwrap() = Seen { fingerprint: Some(fp), accepted: ok };
+        Ok(ok)
+    }
+}
+
+fn rt() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime"))
+}
+
+fn config() -> Arc<client::Config> {
+    Arc::new(client::Config { keepalive_interval: Some(Duration::from_secs(15)), keepalive_max: 3, ..Default::default() })
+}
+
+/// Рукопожатие по готовому потоку. Ключ хоста проверен до возврата; вход выполняется, только если
+/// `auth` задан (иначе соединение нужно лишь для чтения отпечатка).
+async fn handshake<S>(stream: S, t: &Target, auth: Option<&Auth>, expected: Option<String>) -> Result<Handle<Check>, SshError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let host_err = |seen: &Mutex<Seen>, expected: &Option<String>| {
+        let s = seen.lock().unwrap();
+        let got = s.fingerprint.clone()?;
+        if s.accepted {
+            return None;
+        }
+        Some(match expected {
+            None => SshError::HostKeyUnknown { host: t.host.clone(), fingerprint: got },
+            Some(e) => SshError::HostKeyChanged { host: t.host.clone(), expected: e.clone(), got },
+        })
+    };
+    let handler = Check { expected: expected.clone(), seen: seen.clone() };
+    let mut handle = match tokio::time::timeout(CONNECT_TIMEOUT, client::connect_stream(config(), stream, handler)).await {
+        Err(_) => return Err(failed("timed out")),
+        Ok(Err(e)) => return Err(host_err(&seen, &expected).unwrap_or_else(|| failed(&e.to_string()))),
+        Ok(Ok(h)) => h,
+    };
+    if let Some(e) = host_err(&seen, &expected) {
+        return Err(e);
+    }
+    let Some(auth) = auth else { return Ok(handle) };
+    let text = String::from_utf8(auth.key.clone()).map_err(|_| bad_key())?;
+    let key = decode_secret_key(&text, auth.passphrase.as_deref().filter(|p| !p.is_empty())).map_err(|_| bad_key())?;
+    let hash = if key.algorithm().is_rsa() { handle.best_supported_rsa_hash().await.map_err(|e| failed(&e.to_string()))?.flatten() } else { None };
+    let res = handle.authenticate_publickey(t.user.clone(), PrivateKeyWithHashAlg::new(Arc::new(key), hash)).await;
+    match res {
+        Ok(r) if r.success() => Ok(handle),
+        Ok(_) => Err(failed("permission denied")),
+        Err(e) => Err(host_err(&seen, &expected).unwrap_or_else(|| failed(&e.to_string()))),
+    }
+}
+
+fn bad_key() -> SshError {
+    SshError::Failed { text: crate::lang::t("не удалось прочитать ключ: неверный формат или фраза-пароль", "could not read the key: wrong format or passphrase").into() }
+}
+
+async fn tcp(t: &Target) -> Result<tokio::net::TcpStream, SshError> {
+    match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect((t.host.as_str(), t.port))).await {
+        Err(_) => Err(failed("timed out")),
+        Ok(Err(e)) => Err(failed(&dns_hint(&e))),
+        Ok(Ok(s)) => {
+            let _ = s.set_nodelay(true);
+            Ok(s)
+        }
+    }
+}
+
+/// Ошибка поиска имени у Rust не имеет понятного текста, подставляем фразу, которую знает `explain`.
+fn dns_hint(e: &std::io::Error) -> String {
+    let s = e.to_string();
+    let l = s.to_lowercase();
+    if l.contains("refused") || l.contains("unreachable") || l.contains("no route") || l.contains("timed out") {
+        s
+    } else {
+        format!("could not resolve hostname: {s}")
+    }
+}
+
+/// Отпечаток ключа хоста (`SHA256:...`) без входа - для вопроса «доверять этой машине?».
+pub fn host_fingerprint(host: &str, port: u16) -> Result<String, SshError> {
+    let t = Target { host: host.into(), port, user: String::new() };
+    rt().block_on(async {
+        let s = tcp(&t).await?;
+        // ожидаемого отпечатка нет: рукопожатие гарантированно оборвётся на проверке ключа
+        match handshake(s, &t, None, None).await {
+            Err(SshError::HostKeyUnknown { fingerprint, .. }) => Ok(fingerprint),
+            Err(e) => Err(e),
+            Ok(_) => Err(failed("unexpected host key accepted")),
+        }
+    })
+}
+
+pub struct Output {
+    pub code: i32,
+    pub out: String,
+    pub err: String,
+}
+
+/// Открытая сессия. Закрывается через `close()` или при Drop.
+pub struct Session {
+    handle: Option<Handle<Check>>,
+    // машина-прыжок живёт, пока жива сессия через неё
+    jump: Option<Handle<Check>>,
+}
+
+impl Session {
+    pub fn connect(target: &Target, auth: &Auth, known_fingerprint: Option<&str>, jump: Option<&Hop>) -> Result<Session, SshError> {
+        rt().block_on(async {
+            let fp = known_fingerprint.map(str::to_string);
+            let Some((jt, ja, jfp)) = jump else {
+                let h = handshake(tcp(target).await?, target, Some(auth), fp).await?;
+                return Ok(Session { handle: Some(h), jump: None });
+            };
+            let wrap = |e: SshError| match e {
+                SshError::Failed { text } => SshError::Failed { text: tr!("машина входа ({}): {text}", "jump host ({}): {text}", jt.host) },
+                e => e,
+            };
+            let jh = handshake(tcp(jt).await?, jt, Some(ja), jfp.clone()).await.map_err(wrap)?;
+            let ch = tokio::time::timeout(CONNECT_TIMEOUT, jh.channel_open_direct_tcpip(target.host.clone(), target.port as u32, "127.0.0.1", 0))
+                .await
+                .map_err(|_| failed("timed out"))
+                .and_then(|r| r.map_err(|e| failed(&e.to_string())))
+                .map_err(wrap)?;
+            let h = handshake(ch.into_stream(), target, Some(auth), fp).await?;
+            Ok(Session { handle: Some(h), jump: Some(jh) })
+        })
+    }
+
+    /// Команда на машине. Вывод обрезается до `cap` байт на поток, по `timeout` канал закрывается.
+    /// Как `run_limited` в трее: сбой возвращается кодом -1 и текстом в `err`.
+    pub fn exec(&self, command: &str, stdin: Option<&[u8]>, timeout: Duration, cap: usize) -> Output {
+        let fail = |err: String| Output { code: -1, out: String::new(), err };
+        let Some(handle) = &self.handle else { return fail(crate::lang::t("сессия закрыта", "the session is closed").into()) };
+        rt().block_on(async {
+            let mut ch = match tokio::time::timeout(CONNECT_TIMEOUT, handle.channel_open_session()).await {
+                Ok(Ok(c)) => c,
+                Ok(Err(e)) => return fail(crate::ssh_text::explain(&e.to_string())),
+                Err(_) => return fail(crate::ssh_text::explain("timed out")),
+            };
+            let run = async {
+                ch.exec(true, command).await?;
+                if let Some(d) = stdin {
+                    ch.data(d).await?;
+                }
+                ch.eof().await?;
+                let (mut out, mut err, mut code, mut signal) = (Vec::new(), Vec::new(), None, false);
+                while let Some(msg) = ch.wait().await {
+                    match msg {
+                        ChannelMsg::Data { data } => out.extend_from_slice(&data[..data.len().min(cap.saturating_sub(out.len()))]),
+                        ChannelMsg::ExtendedData { data, .. } => err.extend_from_slice(&data[..data.len().min(cap.saturating_sub(err.len()))]),
+                        ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status as i32),
+                        ChannelMsg::ExitSignal { .. } => signal = true,
+                        _ => {}
+                    }
+                }
+                Ok::<_, russh::Error>((out, err, code, signal))
+            };
+            let res = tokio::time::timeout(timeout, run).await;
+            let _ = ch.close().await;
+            match res {
+                Err(_) => fail(tr!("нет ответа за {} с", "no response within {} s", timeout.as_secs())),
+                Ok(Err(e)) => fail(crate::ssh_text::explain(&e.to_string())),
+                Ok(Ok((out, err, code, signal))) => {
+                    let mut err = String::from_utf8_lossy(&err).trim().to_string();
+                    if code.is_none() {
+                        let why = if signal { crate::lang::t("команда прервана сигналом", "the command was killed by a signal") } else { crate::lang::t("соединение закрыто, код выхода не получен", "the connection closed without an exit status") };
+                        err = if err.is_empty() { why.into() } else { format!("{why}: {err}") };
+                    }
+                    Output { code: code.unwrap_or(-1), out: String::from_utf8_lossy(&out).into_owned(), err }
+                }
+            }
+        })
+    }
+
+    pub fn close(self) {}
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // закрываем в фоне: Drop может случиться где угодно; сначала целевую сессию, потом прыжок
+        let (h, j) = (self.handle.take(), self.jump.take());
+        rt().spawn(async move {
+            for x in [h, j].into_iter().flatten() {
+                let _ = x.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+            }
+        });
+    }
+}
+
+/// Опрос машины как в трее: тот же сценарий `poll::script`, тот же разбор. `{SUDO}` в сценарии опроса
+/// нет (его используют только действия), поэтому здесь ничего не подставляется.
+pub fn poll_machine(s: &Session, m: &Machine) -> Result<poll::Status, String> {
+    let script = poll::script(m);
+    // как `ssh::script_args` в трее: сценарий уходит в одинарных кавычках, значит, кавычек в нём быть не должно
+    if script.chars().any(|c| "\"'%`\r\n".contains(c)) {
+        return Err(crate::lang::t("недопустимый сценарий опроса", "invalid poll script").into());
+    }
+    let out = s.exec(&format!("sh -c 'export LC_ALL=C; {script}'"), None, Duration::from_secs(20), 4 << 20);
+    poll::parse(&out.out, m, None).ok_or_else(|| {
+        if out.err.is_empty() { crate::lang::t("машина ответила непонятно", "the machine's answer was not understood").into() } else { crate::ssh_text::explain(&out.err) }
+    })
+}

@@ -2,7 +2,7 @@
 # Builds Tray Remote Control (Android) inside the ANDROID_BUILDER container (see docker-compose.yml).
 # Sources are sent into the container with tar. Set DOCKER_HOST (e.g. ssh://user@host) to build on another machine.
 #
-#   docker/build.sh test     cargo test + clippy of core/
+#   docker/build.sh test     cargo test (with the sshd integration test) + clippy of core/
 #   docker/build.sh apk      debug APK -> dist/trc-android-debug.apk
 #   docker/build.sh shell    shell in the container with the sources in /work/src
 set -euo pipefail
@@ -17,7 +17,7 @@ tar -cf - --exclude=.git --exclude=./dist --exclude=target --exclude=build --exc
 
 case "$WHAT" in
     test)
-        $IN 'cd /work/src/core && cargo test --locked --color never && cargo clippy --locked --all-targets --features cli --color never -- -D warnings' ;;
+        $IN 'cd /work/src/core && cargo test --locked --color never -- --include-ignored && cargo clippy --locked --all-targets --features cli --color never -- -D warnings' ;;
     apk)
         $IN 'cd /work/src/android && ./gradlew --no-daemon --console=plain assembleDebug'
         mkdir -p dist
