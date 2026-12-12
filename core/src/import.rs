@@ -61,26 +61,26 @@ fn failed(text: String) -> PairError {
 #[uniffi::export]
 pub fn pair_open(text: String, code: String) -> Result<PairPreview, PairError> {
     let plain = pair::open(&text, &code).map_err(|e| match e.as_str() {
-        "wrong code or damaged QR" => PairError::WrongCode { text: tr!("Неверный код или повреждённый QR", "Wrong code or damaged QR") },
-        "the QR code is damaged" => failed(tr!("QR-код повреждён", "The QR code is damaged")),
-        "this is not a settings QR code" => failed(tr!("Это не QR-код настроек", "This is not a settings QR code")),
-        "unsupported format version" => failed(tr!("Формат QR новее, чем понимает приложение: обновите приложение", "This QR format is newer than the app understands: update the app")),
-        _ => failed(tr!("Не удалось прочитать QR-код", "Cannot read the QR code")),
+        "wrong code or damaged QR" => PairError::WrongCode { text: crate::ptr!("phone.qr_wrong_code") },
+        "the QR code is damaged" => failed(crate::ptr!("phone.qr_damaged")),
+        "this is not a settings QR code" => failed(crate::ptr!("phone.qr_not_settings")),
+        "unsupported format version" => failed(crate::ptr!("phone.qr_format_newer")),
+        _ => failed(crate::ptr!("phone.qr_unreadable")),
     })?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     preview(&plain, now)
 }
 
 fn preview(plain: &[u8], now: i64) -> Result<PairPreview, PairError> {
-    let v: Value = serde_json::from_slice(plain).map_err(|_| failed(tr!("QR-код повреждён", "The QR code is damaged")))?;
+    let v: Value = serde_json::from_slice(plain).map_err(|_| failed(crate::ptr!("phone.qr_damaged")))?;
     if v.get("v").and_then(Value::as_i64) != Some(1) {
-        return Err(failed(tr!("Версия данных в QR не поддерживается: обновите приложение", "The data version in this QR is not supported: update the app")));
+        return Err(failed(crate::ptr!("phone.qr_version_unsupported")));
     }
-    let created = v.get("created").and_then(Value::as_i64).ok_or_else(|| failed(tr!("QR-код повреждён", "The QR code is damaged")))?;
+    let created = v.get("created").and_then(Value::as_i64).ok_or_else(|| failed(crate::ptr!("phone.qr_damaged")))?;
     if now - created > MAX_AGE || created - now > MAX_AHEAD {
-        return Err(failed(tr!("Код старше 15 минут: сделайте новый в трее", "The code is older than 15 minutes - make a new one in the tray")));
+        return Err(failed(crate::ptr!("phone.qr_too_old")));
     }
-    let settings = v.get("settings").and_then(Value::as_str).ok_or_else(|| failed(tr!("QR-код повреждён", "The QR code is damaged")))?.to_string();
+    let settings = v.get("settings").and_then(Value::as_str).ok_or_else(|| failed(crate::ptr!("phone.qr_damaged")))?.to_string();
     let cfg = config::Config::from_text(&settings);
     let mut dropped = 0u32;
     let mut hosts = Vec::new();

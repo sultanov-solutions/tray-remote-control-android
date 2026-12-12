@@ -18,7 +18,7 @@ out "tag=$tag"
 if [ "$base" = "$target" ]; then out "changed=false"; out "conflicts=0"; exit 0; fi
 
 # файл трея -> файл ядра
-map="src/pair.rs:core/src/pair.rs src/config.rs:core/src/config.rs src/poll.rs:core/src/poll.rs src/lang.rs:core/src/lang.rs src/kube.rs:core/src/kube.rs:items src/ssh.rs:core/src/ssh_text.rs:items"
+map="src/pair.rs:core/src/pair.rs src/config.rs:core/src/config.rs src/poll.rs:core/src/poll.rs src/lang.rs:core/src/lang.rs src/kube.rs:core/src/kube.rs:items src/ssh.rs:core/src/ssh_text.rs:items lang/ru.json:core/lang/ru.json lang/en.json:core/lang/en.json"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 total=0
 for pair in $map; do
@@ -27,7 +27,7 @@ for pair in $map; do
   git -C "$tray" show "$base:$from" > "$tmp/base" 2>/dev/null || : > "$tmp/base"
   git -C "$tray" show "$target:$from" > "$tmp/theirs" 2>/dev/null || : > "$tmp/theirs"
   cmp -s "$tmp/base" "$tmp/theirs" && continue
-  [ -f "$to" ] || : > "$to"
+  mkdir -p "$(dirname "$to")"; [ -f "$to" ] || : > "$to"
   cp "$to" "$tmp/ours"
   if [ "$mode" = items ]; then
     left=$(python3 - "$tmp/base" "$tmp/theirs" "$to" <<'PY'

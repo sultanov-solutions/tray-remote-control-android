@@ -183,11 +183,11 @@ pub fn docker_absent(err: &str) -> bool {
 pub fn docker_problem(err: &str) -> String {
     let e = err.to_lowercase();
     if e.contains("permission denied") {
-        crate::lang::t("нет доступа к docker: добавьте пользователя на машине в группу docker", "no access to docker: add the user on the machine to the docker group").into()
+        crate::lang::t("poll.no_access_to_docker_add").into()
     } else if e.contains("cannot connect") || e.contains("daemon running") {
-        crate::lang::t("служба docker не запущена", "the docker service is not running").into()
+        crate::lang::t("poll.the_docker_service_is_not").into()
     } else if e.contains("not found") || e.contains("no such file") {
-        crate::lang::t("docker на машине не найден", "docker is not found on the machine").into()
+        crate::lang::t("poll.docker_is_not_found_on").into()
     } else {
         format!("docker: {}", crate::ssh_text::first_line(err))
     }

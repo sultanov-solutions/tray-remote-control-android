@@ -20,8 +20,9 @@ container). Build and test only through `docker/build.sh` (see README). Plan: `P
 
 **Code**
 - Comments and doc comments in the code are in Russian.
-- Every user-visible string exists in both languages: `crate::lang::t("ru", "en")` /
-  `tr!("ru {x}", "en {x}", x)` in the core, `values/` and `values-ru/` in the app.
+- Every user-visible string exists in both languages: a key in `core/lang-phone/{ru,en}.json` (`phone.*`,
+  `ptr!("phone.x", name = v)` / `phone_lang::t`) in the core, `values/` and `values-ru/` in the app. Texts of
+  the tray (`core/lang/*.json`) are synced, not edited here.
 - Anything from settings or machines that reaches a command line or a path is validated first;
   prefer argument lists to shells.
 - No new crate or library without a reason; release builds of the core are size-optimised.

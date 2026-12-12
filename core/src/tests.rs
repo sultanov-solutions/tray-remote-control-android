@@ -170,15 +170,6 @@ fn answer_is_parsed() {
 }
 
 #[test]
-fn language_pairs() {
-    crate::lang::pin("ru");
-    let n = 5;
-    assert_eq!(tr!("{n} машин", "{n} machines"), "5 машин");
-    assert_eq!(tr!("{} из {}", "{} of {}", 1, 2), "1 из 2");
-    assert_eq!(crate::lang::t("да", "yes"), "да");
-}
-
-#[test]
 fn kube_names_and_filters() {
     use crate::kube::{context_ok, glob, label_ok, name_ok, pattern_ok};
     assert!(label_ok("market") && label_ok("kube-system") && !label_ok("-x") && !label_ok("Market") && !label_ok("a_b") && !label_ok(&"a".repeat(64)));

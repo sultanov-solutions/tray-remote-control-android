@@ -8,6 +8,7 @@ pub mod keys;
 pub mod import;
 pub mod kube;
 pub mod pair;
+pub mod phone_lang;
 pub mod phone_settings;
 pub mod poll;
 pub mod ssh_text;
@@ -153,7 +154,7 @@ pub fn poll(settings_text: String, machine_id: String, keys: Vec<PhoneKey>, defa
     use zeroize::Zeroizing;
     let cfg = config::Config::from_text(&settings_text);
     let find = |id: &str| cfg.machines.iter().find(|m| m.id == id && !m.local);
-    let m = find(&machine_id).ok_or_else(|| SshError::Failed { text: tr!("машины {machine_id} нет в настройках", "there is no machine {machine_id} in the settings") })?;
+    let m = find(&machine_id).ok_or_else(|| SshError::Failed { text: crate::ptr!("phone.no_machine", machine_id = machine_id) })?;
     let auth_for = |id: &str| -> Result<Option<Auth>, SshError> {
         let wanted = keys::tray_key_name(&settings_text, id);
         let Some(k) = keys::pick(&keys, |k| &k.name, wanted.as_deref(), default_key.as_deref()) else { return Ok(None) };
@@ -169,16 +170,16 @@ pub fn poll(settings_text: String, machine_id: String, keys: Vec<PhoneKey>, defa
         }))
     };
     let target = |m: &config::Machine| Target { label: m.label.clone(), host: m.host.clone(), port: m.port, user: m.user.clone() };
-    let no_key = || tr!("нет ключа: создайте или импортируйте его на экране «Ключи»", "no key: create or import one on the Keys screen");
+    let no_key = || crate::ptr!("phone.no_key");
     // машины входа нет в настройках (или это local): не подключаемся напрямую втихую
     let jm = match find(&m.jump) {
         _ if m.jump.is_empty() => match keys::raw_jump(&settings_text, &machine_id) {
             // `config` стёр непригодную машину входа
-            Some(raw) => return Ok(offline(tr!("машина входа «{}» не найдена в настройках", "jump host \"{}\" is not in the settings", raw))),
+            Some(raw) => return Ok(offline(crate::ptr!("phone.jump_not_found", jump = raw))),
             None => None,
         },
         Some(j) => Some(j),
-        None => return Ok(offline(tr!("машина входа «{}» не найдена в настройках", "jump host \"{}\" is not in the settings", m.jump))),
+        None => return Ok(offline(crate::ptr!("phone.jump_not_found", jump = m.jump))),
     };
     let tm = target(m);
     let jt = jm.map(target);

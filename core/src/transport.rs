@@ -34,8 +34,8 @@ pub enum SshError {
 impl std::fmt::Display for SshError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SshError::HostKeyUnknown { host, fingerprint, .. } => write!(f, "{}", tr!("ключ хоста {host} не известен: {fingerprint}", "host key of {host} is unknown: {fingerprint}")),
-            SshError::HostKeyChanged { host, expected, got, .. } => write!(f, "{}", tr!("ключ хоста {host} изменился: ожидали {expected}, получили {got}", "host key of {host} has changed: expected {expected}, got {got}")),
+            SshError::HostKeyUnknown { host, fingerprint, .. } => write!(f, "{}", crate::ptr!("phone.host_key_unknown", host = host, fingerprint = fingerprint)),
+            SshError::HostKeyChanged { host, expected, got, .. } => write!(f, "{}", crate::ptr!("phone.host_key_changed", host = host, expected = expected, got = got)),
             SshError::Failed { text } => f.write_str(text),
         }
     }
@@ -189,7 +189,7 @@ where
         })
     };
     let Ok(res) = tokio::time::timeout(AUTH_TIMEOUT, attempt).await else {
-        return Err(SshError::Failed { text: tr!("вход не завершился за {} с", "authentication did not finish within {} s", AUTH_TIMEOUT.as_secs()) });
+        return Err(SshError::Failed { text: crate::ptr!("phone.auth_timeout", secs = AUTH_TIMEOUT.as_secs()) });
     };
     let res = res?;
     match res {
@@ -200,7 +200,7 @@ where
 }
 
 pub fn bad_key() -> SshError {
-    SshError::Failed { text: crate::lang::t("не удалось прочитать ключ: неверный формат или фраза-пароль", "could not read the key: wrong format or passphrase").into() }
+    SshError::Failed { text: crate::phone_lang::t("phone.key_unreadable").into() }
 }
 
 async fn tcp(t: &Target) -> Result<tokio::net::TcpStream, SshError> {
@@ -208,7 +208,7 @@ async fn tcp(t: &Target) -> Result<tokio::net::TcpStream, SshError> {
         Err(_) => Err(failed("timed out")),
         Ok(Err(e)) if is_dns(&e) => Err(SshError::Failed {
             // текст трея говорит про VPN «на этом компьютере» - на телефоне своя фраза
-            text: tr!("имя «{}» не находится с этого телефона: нет сети или имя есть только во внутренней сети / VPN", "the name \"{}\" cannot be found from this phone: no network, or the name exists only in an internal network / VPN", t.host),
+            text: crate::ptr!("phone.name_not_found", host = t.host),
         }),
         Ok(Err(e)) => Err(failed(&e.to_string())),
         Ok(Ok(s)) => {
@@ -246,7 +246,7 @@ impl Session {
                 return Ok(Session { handle: Some(h), jump: None });
             };
             let wrap = |e: SshError| match e {
-                SshError::Failed { text } => SshError::Failed { text: tr!("машина входа ({}): {text}", "jump host ({}): {text}", jt.host) },
+                SshError::Failed { text } => SshError::Failed { text: crate::ptr!("phone.jump_failed", host = jt.host, text = text) },
                 e => e,
             };
             let jh = handshake(tcp(jt).await?, jt, ja, jfp.clone(), &trust_key(jt, None), true).await.map_err(wrap)?;
@@ -264,7 +264,7 @@ impl Session {
     /// Как `run_limited` в трее: сбой возвращается кодом -1 и текстом в `err`.
     pub fn exec(&self, command: &str, stdin: Option<&[u8]>, timeout: Duration, cap: usize) -> Output {
         let fail = |err: String| Output { code: -1, out: String::new(), err };
-        let Some(handle) = &self.handle else { return fail(crate::lang::t("сессия закрыта", "the session is closed").into()) };
+        let Some(handle) = &self.handle else { return fail(crate::phone_lang::t("phone.session_closed").into()) };
         rt().block_on(async {
             let mut ch = match tokio::time::timeout(CONNECT_TIMEOUT, handle.channel_open_session()).await {
                 Ok(Ok(c)) => c,
@@ -292,12 +292,12 @@ impl Session {
             let res = tokio::time::timeout(timeout, run).await;
             let _ = ch.close().await;
             match res {
-                Err(_) => fail(tr!("нет ответа за {} с", "no response within {} s", timeout.as_secs())),
+                Err(_) => fail(crate::ptr!("phone.no_response", secs = timeout.as_secs())),
                 Ok(Err(e)) => fail(crate::ssh_text::explain(&e.to_string())),
                 Ok(Ok((out, err, code, signal))) => {
                     let mut err = String::from_utf8_lossy(&err).trim().to_string();
                     if code.is_none() {
-                        let why = if signal { crate::lang::t("команда прервана сигналом", "the command was killed by a signal") } else { crate::lang::t("соединение закрыто, код выхода не получен", "the connection closed without an exit status") };
+                        let why = if signal { crate::phone_lang::t("phone.killed_by_signal") } else { crate::phone_lang::t("phone.closed_no_exit") };
                         err = if err.is_empty() { why.into() } else { format!("{why}: {err}") };
                     }
                     Output { code: code.unwrap_or(-1), out: String::from_utf8_lossy(&out).into_owned(), err }
@@ -327,10 +327,10 @@ pub fn poll_machine(s: &Session, m: &Machine) -> Result<poll::Status, String> {
     let script = poll::script(m);
     // как `ssh::script_args` в трее: сценарий уходит в одинарных кавычках, значит, кавычек в нём быть не должно
     if script.chars().any(|c| "\"'%`\r\n".contains(c)) {
-        return Err(crate::lang::t("недопустимый сценарий опроса", "invalid poll script").into());
+        return Err(crate::phone_lang::t("phone.bad_poll_script").into());
     }
     let out = s.exec(&format!("sh -c 'export LC_ALL=C; {script}'"), None, Duration::from_secs(20), 4 << 20);
     poll::parse(&out.out, m, None).ok_or_else(|| {
-        if out.err.is_empty() { crate::lang::t("машина ответила непонятно", "the machine's answer was not understood").into() } else { crate::ssh_text::explain(&out.err) }
+        if out.err.is_empty() { crate::phone_lang::t("phone.answer_not_understood").into() } else { crate::ssh_text::explain(&out.err) }
     })
 }

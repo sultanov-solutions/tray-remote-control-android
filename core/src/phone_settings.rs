@@ -128,22 +128,22 @@ pub fn machine_put(text: String, old_id: Option<String>, edit: MachineEdit) -> R
     let mut root = load(&text);
     let id = edit.id.trim().to_string();
     if !safe_name(&id) {
-        return fail(tr!("недопустимое имя машины: буквы, цифры, «.», «_», «-», до 63 знаков", "invalid machine name: letters, digits, \".\", \"_\", \"-\", up to 63 characters"));
+        return fail(crate::ptr!("phone.bad_machine_name"));
     }
     let key = edit.key.trim().to_string();
     if !key.is_empty() && !safe_name(&key) {
-        return fail(tr!("недопустимое имя ключа", "invalid key name"));
+        return fail(crate::ptr!("phone.bad_key_name"));
     }
     let ms = section(&mut root, "machines");
     let mut obj = match &old_id {
         None => Map::new(),
         Some(o) => match ms.get(o) {
             Some(Value::Object(m)) => m.clone(),
-            _ => return fail(tr!("машины {o} нет на телефоне", "there is no machine {o} on the phone")),
+            _ => return fail(crate::ptr!("phone.no_machine_on_phone", o = o)),
         },
     };
     if old_id.as_deref() != Some(id.as_str()) && ms.contains_key(&id) {
-        return fail(tr!("машина {id} уже есть", "machine {id} already exists"));
+        return fail(crate::ptr!("phone.machine_exists", id = id));
     }
     let mut set = |k: &str, v: Option<Value>| match v {
         Some(v) => drop(obj.insert(k.into(), v)),
@@ -194,7 +194,7 @@ pub fn machine_put(text: String, old_id: Option<String>, edit: MachineEdit) -> R
         problems.clear();
     }
     if problems.is_empty() && !cfg.machines.iter().any(|m| m.id == id) {
-        problems.push(tr!("не хватает host или user", "host or user is missing"));
+        problems.push(crate::ptr!("phone.host_or_user_missing"));
     }
     if problems.is_empty() {
         Ok(new)

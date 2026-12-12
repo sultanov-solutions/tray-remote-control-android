@@ -316,17 +316,12 @@ impl Config {
         let root: Map<String, Value> = match parsed {
             Ok(Value::Object(m)) => m,
             Ok(_) => {
-                c.problems.push(crate::lang::t("ожидались фигурные скобки с настройками", "curly braces with the settings were expected").into());
+                c.problems.push(crate::lang::t("config.curly_braces_with_the_settings").into());
                 c.unreadable = true;
                 return c;
             }
             Err(e) => {
-                c.problems.push(tr!(
-                    "ошибка в разметке: проверьте запятые, кавычки и скобки (строка {}, позиция {})",
-                    "syntax error: check the commas, quotes and brackets (line {}, column {})",
-                    e.line(),
-                    e.column()
-                ));
+                c.problems.push(tr!("config.syntax_error_check_the_commas", v1 = e.line(), v2 = e.column()));
                 c.unreadable = true;
                 return c;
             }
@@ -338,55 +333,56 @@ impl Config {
             match k.as_str() {
                 "refresh" => match text(v).parse::<u64>() {
                     Ok(n) if n > 0 => c.refresh = n.clamp(10, 600),
-                    _ => c.problems.push(crate::lang::t("refresh должен быть числом", "refresh must be a number").into()),
+                    _ => c.problems.push(crate::lang::t("config.refresh_must_be_a_number").into()),
                 },
                 "title" => {} // раньше так задавалось название в подсказке значка; теперь оно всегда одно
                 "browser" => match local_path(&text(v)) {
                     _ if text(v).is_empty() => {}
                     Some(p) => c.browser = p,
-                    None => c.problems.push(crate::lang::t("browser: нужен полный путь к программе браузера", "browser: the full path to the browser program is required").into()),
+                    None => c.problems.push(crate::lang::t("config.browser_the_full_path_to").into()),
                 },
                 "editor" => match local_path(&text(v)) {
                     _ if text(v).is_empty() => {}
                     Some(p) => {
                         if CHECK_FILES && !Path::new(&p).exists() {
-                            c.problems.push(tr!("editor: программа не найдена: {p}", "editor: program not found: {p}"));
+                            c.problems.push(tr!("config.editor_program_not_found_p", p = p));
                         }
                         c.editor = p;
                     }
-                    None => c.problems.push(crate::lang::t("editor: нужен полный путь к программе редактора", "editor: the full path to the editor program is required").into()),
+                    None => c.problems.push(crate::lang::t("config.editor_the_full_path_to").into()),
                 },
                 "keys" => match v {
                     Value::Object(m) => {
                         for (name, pv) in m {
                             match local_path(&text(pv)) {
-                                _ if !safe_name(name) => c.problems.push(tr!("keys: недопустимое имя ключа «{}»", "keys: invalid key name \"{}\"", clean(name, 20))),
+                                _ if !safe_name(name) => c.problems.push(tr!("config.keys_invalid_key_name_v1", v1 = clean(name, 20))),
                                 None if !CHECK_FILES && text(pv).is_empty() => keys.push((name.clone(), String::new())),
-                                None => c.problems.push(tr!("keys.{name}: недопустимый путь к файлу ключа", "keys.{name}: invalid path to the key file")),
+                                None => c.problems.push(tr!("config.keys_name_invalid_path_to", name = name)),
                                 Some(p) => {
                                     if CHECK_FILES && !Path::new(&p).is_file() {
-                                        c.problems.push(tr!("keys.{name}: файл ключа не найден: {p}", "keys.{name}: key file not found: {p}"));
+                                        c.problems.push(tr!("config.keys_name_key_file_not", name = name, p = p));
                                     }
                                     keys.push((name.clone(), p));
                                 }
                             }
                         }
                     }
-                    _ => c.problems.push(crate::lang::t("keys: ожидались фигурные скобки с ключами", "keys: curly braces with the keys were expected").into()),
+                    _ => c.problems.push(crate::lang::t("config.keys_curly_braces_with_the").into()),
                 },
                 "machines" | "clusters" => {}
                 "local" => show_local = v.as_bool().unwrap_or(true),
                 "updates" => match v {
                     Value::Bool(b) => c.updates = *b,
                     Value::String(s) if s == "nightly" => c.nightly = true,
-                    _ => c.problems.push(crate::lang::t("updates: допустимо true, false или \"nightly\"", "updates: use true, false or \"nightly\"").into()),
+                    _ => c.problems.push(crate::lang::t("config.updates_use_true_false_or").into()),
                 },
                 "language" => {
-                    if !matches!(text(v).as_str(), "auto" | "ru" | "en" | "") {
-                        c.problems.push(tr!("language: допустимо auto, ru или en", "language: use auto, ru or en"));
+                    let wanted = text(v).to_ascii_lowercase();
+                    if !matches!(wanted.as_str(), "auto" | "") && !crate::lang::available().contains(&wanted) {
+                        c.problems.push(tr!("config.language_use_auto_ru_or"));
                     }
                 }
-                other => c.problems.push(tr!("неизвестный ключ «{}»", "unknown key \"{}\"", clean(other, 20))),
+                other => c.problems.push(tr!("config.unknown_key_v1", v1 = clean(other, 20))),
             }
         }
 
@@ -395,26 +391,26 @@ impl Config {
                 for (id, v) in ms {
                     let pre = format!("[{}] ", clean(id, 20));
                     let Value::Object(d) = v else {
-                        c.problems.push(tr!("{pre}ожидались фигурные скобки с настройками машины", "{pre}curly braces with the machine settings were expected"));
+                        c.problems.push(tr!("config.precurly_braces_with_the_machine", pre = pre));
                         continue;
                     };
                     if !safe_name(id) {
-                        c.problems.push(tr!("{pre}недопустимое имя машины", "{pre}invalid machine name"));
+                        c.problems.push(tr!("config.preinvalid_machine_name", pre = pre));
                         continue;
                     }
                     if c.machines.iter().any(|m| m.id.eq_ignore_ascii_case(id)) {
-                        c.problems.push(tr!("{pre}машина повторяется", "{pre}duplicate machine"));
+                        c.problems.push(tr!("config.preduplicate_machine", pre = pre));
                         continue;
                     }
                     let m = parse_machine(id, d, &keys, &pre, &mut c.problems);
                     if m.host.is_empty() || m.user.is_empty() {
-                        c.problems.push(tr!("{pre}не заданы host или user - машина пропущена", "{pre}host or user is not set - machine skipped"));
+                        c.problems.push(tr!("config.prehost_or_user_is_not", pre = pre));
                         continue;
                     }
                     c.machines.push(m);
                 }
             }
-            Some(_) => c.problems.push(crate::lang::t("machines: ожидались фигурные скобки с машинами", "machines: curly braces with the machines were expected").into()),
+            Some(_) => c.problems.push(crate::lang::t("config.machines_curly_braces_with_the").into()),
             None => {}
         }
 
@@ -424,7 +420,7 @@ impl Config {
         if show_local && !c.machines.iter().any(|m| m.local) {
             let id = if c.machines.iter().any(|m| m.id.eq_ignore_ascii_case("local")) { "this-computer" } else { "local" };
             let mut me = parse_machine(id, &Map::new(), &keys, "", &mut c.problems);
-            me.label = crate::lang::t("Этот компьютер", "This computer").into();
+            me.label = crate::lang::t("config.this_computer").into();
             me.local = true;
             me.docker = true;
             me.docker_auto = true;
@@ -442,15 +438,15 @@ impl Config {
                 for (id, v) in cs {
                     let pre = format!("[{}] ", clean(id, 20));
                     let Value::Object(d) = v else {
-                        c.problems.push(tr!("{pre}ожидались фигурные скобки с настройками кластера", "{pre}curly braces with the cluster settings were expected"));
+                        c.problems.push(tr!("config.precurly_braces_with_the_cluster", pre = pre));
                         continue;
                     };
                     if !safe_name(id) {
-                        c.problems.push(tr!("{pre}недопустимое имя кластера", "{pre}invalid cluster name"));
+                        c.problems.push(tr!("config.preinvalid_cluster_name", pre = pre));
                         continue;
                     }
                     if c.clusters.iter().any(|k| k.id.eq_ignore_ascii_case(id)) {
-                        c.problems.push(tr!("{pre}кластер повторяется", "{pre}duplicate cluster"));
+                        c.problems.push(tr!("config.preduplicate_cluster", pre = pre));
                         continue;
                     }
                     if let Some(k) = parse_cluster(id, d, &c.machines, &pre, &mut c.problems) {
@@ -458,7 +454,7 @@ impl Config {
                     }
                 }
             }
-            Some(_) => c.problems.push(crate::lang::t("clusters: ожидались фигурные скобки с кластерами", "clusters: curly braces with the clusters were expected").into()),
+            Some(_) => c.problems.push(crate::lang::t("config.clusters_curly_braces_with_the").into()),
             None => {}
         }
 
@@ -471,12 +467,7 @@ impl Config {
             match direct.iter().find(|(id, _)| id.eq_ignore_ascii_case(&m.jump)) {
                 Some((id, true)) if *id != m.id => m.jump = id.clone(),
                 _ => {
-                    c.problems.push(tr!(
-                        "[{}] jump={}: такой машины нет, либо она сама входит через другую - вход будет напрямую",
-                        "[{}] jump={}: there is no such machine, or it logs in through another one itself - the login will be direct",
-                        m.id,
-                        m.jump
-                    ));
+                    c.problems.push(tr!("config.id_jump_jump_there_is", id = m.id, jump = m.jump));
                     m.jump.clear();
                 }
             }
@@ -501,18 +492,18 @@ fn parse_cluster(id: &str, d: &Map<String, Value>, machines: &[Machine], pre: &s
                 // серверу, а чужой kubeconfig мог бы запускать свои программы при каждом опросе
                 Some(p) => {
                     if CHECK_FILES && !Path::new(&p).is_file() {
-                        problems.push(tr!("{pre}файл kubeconfig не найден: {p}", "{pre}kubeconfig file not found: {p}"));
+                        problems.push(tr!("config.prekubeconfig_file_not_found_p", p = p, pre = pre));
                     }
                     k.kubeconfig = p;
                 }
-                None => problems.push(tr!("{pre}kubeconfig: нужен полный путь к файлу на этом компьютере (не сетевая папка)", "{pre}kubeconfig: the full path to a file on this computer is required (not a network share)")),
+                None => problems.push(tr!("config.prekubeconfig_the_full_path_to", pre = pre)),
             },
             "context" => {
                 if t.is_empty() {
                 } else if crate::kube::context_ok(&t) {
                     k.context = t;
                 } else {
-                    problems.push(tr!("{pre}context: недопустимое имя контекста", "{pre}context: invalid context name"));
+                    problems.push(tr!("config.precontext_invalid_context_name", pre = pre));
                 }
             }
             "via" => {
@@ -520,20 +511,20 @@ fn parse_cluster(id: &str, d: &Map<String, Value>, machines: &[Machine], pre: &s
                 } else {
                     match machines.iter().find(|m| m.id.eq_ignore_ascii_case(&t)) {
                         Some(m) if !m.local => k.via = m.id.clone(),
-                        _ => problems.push(tr!("{pre}via={}: такой удалённой машины нет - вход будет напрямую", "{pre}via={}: there is no such remote machine - the connection will be direct", clean(&t, 30))),
+                        _ => problems.push(tr!("config.previa_v1_there_is_no", pre = pre, v1 = clean(&t, 30))),
                     }
                 }
             }
             "mcp" => match access(&t) {
                 Some(a) => k.mcp = a,
-                None => problems.push(tr!("{pre}mcp: допустимо read или act", "{pre}mcp: use read or act")),
+                None => problems.push(tr!("config.premcp_use_read_or_act", pre = pre)),
             },
             "namespaces" => match v {
                 Value::Object(map) => {
                     let mut list = Vec::new();
                     for (ns, pv) in map {
                         if !crate::kube::label_ok(ns) {
-                            problems.push(tr!("{pre}недопустимое пространство имён «{}»", "{pre}invalid namespace \"{}\"", clean(ns, 40)));
+                            problems.push(tr!("config.preinvalid_namespace_v1", pre = pre, v1 = clean(ns, 40)));
                             continue;
                         }
                         let raw: Vec<String> = match pv {
@@ -548,7 +539,7 @@ fn parse_cluster(id: &str, d: &Map<String, Value>, machines: &[Machine], pre: &s
                                     pats.push(p);
                                 }
                             } else {
-                                problems.push(tr!("{pre}{ns}: недопустимый фильтр подов «{}» (строчные латинские буквы, цифры, точка, дефис и *)", "{pre}{ns}: invalid pod filter \"{}\" (lowercase Latin letters, digits, dot, hyphen and *)", clean(&p, 40)));
+                                problems.push(tr!("config.prens_invalid_pod_filter_v1", ns = ns, pre = pre, v1 = clean(&p, 40)));
                             }
                         }
                         list.push((ns.clone(), pats));
@@ -558,14 +549,14 @@ fn parse_cluster(id: &str, d: &Map<String, Value>, machines: &[Machine], pre: &s
                 _ => {
                     // фильтр задуман, но непонятен: лучше не показать ничего, чем показать всё
                     k.only = Some(Vec::new());
-                    problems.push(tr!("{pre}namespaces: ожидались фигурные скобки с пространствами имён", "{pre}namespaces: curly braces with the namespaces were expected"));
+                    problems.push(tr!("config.prenamespaces_curly_braces_with_the", pre = pre));
                 }
             },
-            other => problems.push(tr!("{pre}неизвестный ключ «{}»", "{pre}unknown key \"{}\"", clean(other, 20))),
+            other => problems.push(tr!("config.preunknown_key_v1", pre = pre, v1 = clean(other, 20))),
         }
     }
     if k.kubeconfig.is_empty() && CHECK_FILES {
-        problems.push(tr!("{pre}не задан файл kubeconfig - кластер пропущен", "{pre}the kubeconfig file is not set - cluster skipped"));
+        problems.push(tr!("config.prethe_kubeconfig_file_is_not", pre = pre));
         return None;
     }
     Some(k)
@@ -597,37 +588,37 @@ fn parse_machine(id: &str, d: &Map<String, Value>, keys: &[(String, String)], pr
                 }
             }
             "host" if safe_host(&s) => m.host = s,
-            "host" => problems.push(tr!("{pre}недопустимый host", "{pre}invalid host")),
+            "host" => problems.push(tr!("config.preinvalid_host", pre = pre)),
             "port" => match port_of(v) {
                 Some(p) => m.port = p,
-                None => problems.push(tr!("{pre}недопустимый port", "{pre}invalid port")),
+                None => problems.push(tr!("config.preinvalid_port", pre = pre)),
             },
             "user" if safe_user(&s) => m.user = s,
-            "user" => problems.push(tr!("{pre}недопустимый user", "{pre}invalid user")),
+            "user" => problems.push(tr!("config.preinvalid_user", pre = pre)),
             "jump" if s.is_empty() || safe_name(&s) => m.jump = s,
-            "jump" => problems.push(tr!("{pre}недопустимый jump", "{pre}invalid jump")),
+            "jump" => problems.push(tr!("config.preinvalid_jump", pre = pre)),
             "docker" => m.docker = v.as_bool().unwrap_or(false),
             "local" => m.local = v.as_bool().unwrap_or(false),
             "mcp" => match access(&s) {
                 Some(a) => m.mcp = a,
-                None => problems.push(tr!("{pre}mcp: допустимо read или act", "{pre}mcp: use read or act")),
+                None => problems.push(tr!("config.premcp_use_read_or_act", pre = pre)),
             },
-            "vmctl" => problems.push(tr!("{pre}vmctl больше не используется - эту строку можно удалить", "{pre}vmctl is no longer used - this line can be removed")),
+            "vmctl" => problems.push(tr!("config.prevmctl_is_no_longer_used", pre = pre)),
             "identity" if s.is_empty() => {}
             "identity" => {
                 if let Some((_, p)) = keys.iter().find(|(name, _)| *name == s) {
                     m.identity = p.clone();
                 } else if !s.contains(['/', '\\', ':', '~']) {
-                    problems.push(tr!("{pre}identity: в разделе keys нет ключа «{}»", "{pre}identity: there is no key \"{}\" in the keys section", clean(&s, 30)));
+                    problems.push(tr!("config.preidentity_there_is_no_key", pre = pre, v1 = clean(&s, 30)));
                 } else {
                     match local_path(&s) {
                         Some(p) => {
                             if CHECK_FILES && !Path::new(&p).is_file() {
-                                problems.push(tr!("{pre}identity: файл ключа не найден: {p}", "{pre}identity: key file not found: {p}"));
+                                problems.push(tr!("config.preidentity_key_file_not_found", p = p, pre = pre));
                             }
                             m.identity = p;
                         }
-                        None => problems.push(tr!("{pre}недопустимый путь identity", "{pre}invalid identity path")),
+                        None => problems.push(tr!("config.preinvalid_identity_path", pre = pre)),
                     }
                 }
             }
@@ -636,26 +627,26 @@ fn parse_machine(id: &str, d: &Map<String, Value>, keys: &[(String, String)], pr
                     for (sid, sv) in map {
                         if let Some(svc) = parse_service(sid, sv, pre, problems) {
                             if m.services.iter().any(|x| x.id == svc.id) {
-                                problems.push(tr!("{pre}служба {sid}: такая служба у машины уже есть", "{pre}service {sid}: the machine already has such a service"));
+                                problems.push(tr!("config.preservice_sid_the_machine_already", pre = pre, sid = sid));
                             } else {
                                 m.services.push(svc);
                             }
                         }
                     }
                 }
-                _ => problems.push(tr!("{pre}services: ожидались фигурные скобки", "{pre}services: curly braces were expected")),
+                _ => problems.push(tr!("config.preservices_curly_braces_were_expect", pre = pre)),
             },
             "commands" => match v {
                 Value::Object(map) => {
                     for (cid, cv) in map {
-                        let name = tr!("{pre}команда {}: ", "{pre}command {}: ", clean(cid, 20));
+                        let name = tr!("config.precommand_v1", pre = pre, v1 = clean(cid, 20));
                         // короткая запись - просто строка с командой
                         let mut icon = ">_".to_string();
                         let (label, run) = match cv {
                             Value::String(run) => (String::new(), run.trim().to_string()),
                             Value::Object(o) => {
                                 if let Some(k) = o.keys().find(|k| !["label", "run", "icon"].contains(&k.as_str())) {
-                                    problems.push(tr!("{name}неизвестный ключ «{}»", "{name}unknown key \"{}\"", clean(k, 20)));
+                                    problems.push(tr!("config.nameunknown_key_v1", name = name, v1 = clean(k, 20)));
                                     continue;
                                 }
                                 if let Some(want) = o.get("icon").map(text).filter(|x| !x.is_empty()) {
@@ -663,7 +654,7 @@ fn parse_machine(id: &str, d: &Map<String, Value>, keys: &[(String, String)], pr
                                         Some((_, sign)) => icon = sign.to_string(),
                                         None => {
                                             let names: Vec<&str> = ICONS.iter().map(|(n, _)| *n).collect();
-                                            problems.push(tr!("{name}нет значка «{}»; есть: {}", "{name}no icon \"{}\"; available: {}", clean(&want, 20), names.join(", ")));
+                                            problems.push(tr!("config.nameno_icon_v1_available_v2", name = name, v1 = clean(&want, 20), v2 = names.join(", ")));
                                         }
                                     }
                                 }
@@ -674,21 +665,18 @@ fn parse_machine(id: &str, d: &Map<String, Value>, keys: &[(String, String)], pr
                         // «{SUDO}» из описаний служб здесь означает обычный sudo: пароль спросит терминал
                         let run = run.replace("{SUDO}", "sudo");
                         if !safe_name(cid) {
-                            problems.push(tr!("{name}недопустимое имя", "{name}invalid name"));
+                            problems.push(tr!("config.nameinvalid_name", name = name));
                         } else if run.is_empty() {
-                            problems.push(tr!("{name}не задана команда (run)", "{name}the command (run) is not set"));
+                            problems.push(tr!("config.namethe_command_run_is_not", name = name));
                         } else if !command_ok(&run) || run.ends_with('\\') || run.contains('{') {
-                            problems.push(tr!(
-                                "{name}в команде нельзя кавычки, знак %, фигурные скобки и обратную черту в конце",
-                                "{name}the command must not contain quotes, the % sign, curly braces or a trailing backslash"
-                            ));
+                            problems.push(tr!("config.namethe_command_must_not_contain", name = name));
                         } else {
                             let label = if label.is_empty() { run.clone() } else { clean(&label, 60) };
                             m.commands.push(Cmd { id: cid.clone(), label, run, icon });
                         }
                     }
                 }
-                _ => problems.push(tr!("{pre}commands: ожидались фигурные скобки", "{pre}commands: curly braces were expected")),
+                _ => problems.push(tr!("config.precommands_curly_braces_were_expect", pre = pre)),
             },
             "tunnels" => match v {
                 Value::Object(map) => {
@@ -698,26 +686,26 @@ fn parse_machine(id: &str, d: &Map<String, Value>, keys: &[(String, String)], pr
                         }
                     }
                 }
-                _ => problems.push(tr!("{pre}tunnels: ожидались фигурные скобки", "{pre}tunnels: curly braces were expected")),
+                _ => problems.push(tr!("config.pretunnels_curly_braces_were_expecte", pre = pre)),
             },
-            other => problems.push(tr!("{pre}неизвестный ключ «{}»", "{pre}unknown key \"{}\"", clean(other, 20))),
+            other => problems.push(tr!("config.preunknown_key_v1", pre = pre, v1 = clean(other, 20))),
         }
     }
     for t in &m.tunnels {
         for r in &t.requires {
             if !m.services.iter().any(|s| s.id == *r) {
-                problems.push(tr!("{pre}туннель {} требует службу «{r}», которой нет у машины", "{pre}tunnel {} requires the service \"{r}\", which the machine does not have", t.id));
+                problems.push(tr!("config.pretunnel_id_requires_the_service", id = t.id, pre = pre, r = r));
             }
         }
     }
     if m.local {
         // этот компьютер: ssh не участвует, поэтому адрес, вход «через» и туннели не имеют смысла
         if !m.tunnels.is_empty() {
-            problems.push(tr!("{pre}туннели этому компьютеру не нужны - пропущены", "{pre}this computer does not need tunnels - skipped"));
+            problems.push(tr!("config.prethis_computer_does_not_need", pre = pre));
             m.tunnels.clear();
         }
         if cfg!(windows) && !m.services.is_empty() {
-            problems.push(tr!("{pre}службы на этом компьютере поддерживаются только в Linux - пропущены", "{pre}services on this computer are supported only on Linux - skipped"));
+            problems.push(tr!("config.preservices_on_this_computer_are", pre = pre));
             m.services.clear();
         }
         m.jump.clear();
@@ -735,13 +723,13 @@ fn parse_machine(id: &str, d: &Map<String, Value>, keys: &[(String, String)], pr
 }
 
 fn parse_service(id: &str, v: &Value, pre: &str, problems: &mut Vec<String>) -> Option<Service> {
-    let name = tr!("{pre}служба {}: ", "{pre}service {}: ", clean(id, 20));
+    let name = tr!("config.preservice_v1", pre = pre, v1 = clean(id, 20));
     let mut fail = |why: &str| {
         problems.push(format!("{name}{why}"));
         None
     };
     if !safe_name(id) {
-        return fail(crate::lang::t("недопустимое имя", "invalid name"));
+        return fail(crate::lang::t("config.invalid_name"));
     }
     let mut s = Service { id: id.into(), label: id.into(), unit: String::new(), iface: String::new(), on: String::new(), off: String::new(), idle: false };
     let mut kind = String::new();
@@ -761,25 +749,22 @@ fn parse_service(id: &str, v: &Value, pre: &str, problems: &mut Vec<String>) -> 
                         knobs = true;
                         s.unit = t;
                     }
-                    "systemctl" => return fail(crate::lang::t("systemctl: недопустимое имя службы", "systemctl: invalid service name")),
+                    "systemctl" => return fail(crate::lang::t("config.systemctl_invalid_service_name")),
                     "iface" if safe_iface(&t) => {
                         knobs = true;
                         s.iface = t;
                     }
-                    "iface" => return fail(crate::lang::t("iface: недопустимое имя интерфейса", "iface: invalid interface name")),
+                    "iface" => return fail(crate::lang::t("config.iface_invalid_interface_name")),
                     "toggle" => {
                         knobs = true;
-                        let Value::Object(tg) = val else { return fail(crate::lang::t("toggle: ожидались фигурные скобки с on и off", "toggle: curly braces with on and off were expected")) };
+                        let Value::Object(tg) = val else { return fail(crate::lang::t("config.toggle_curly_braces_with_on")) };
                         for (tk, tv) in tg {
                             let cmd = text(tv);
                             if tk != "on" && tk != "off" {
-                                return fail(crate::lang::t("toggle: допустимы только on и off", "toggle: only on and off are allowed"));
+                                return fail(crate::lang::t("config.toggle_only_on_and_off"));
                             }
                             if !command_ok(&cmd) {
-                                return fail(crate::lang::t(
-                                    "toggle: в команде нельзя кавычки, % и обратный апостроф (сложное положите в файл на машине)",
-                                    "toggle: the command must not contain quotes, % or a backtick (put anything complex in a file on the machine)",
-                                ));
+                                return fail(crate::lang::t("config.toggle_the_command_must_not"));
                             }
                             // sudo пишется как в терминале; программа сама решит, спрашивать ли пароль
                             let cmd = replace_sudo(&cmd);
@@ -790,7 +775,7 @@ fn parse_service(id: &str, v: &Value, pre: &str, problems: &mut Vec<String>) -> 
                             }
                         }
                     }
-                    _ => return fail(crate::lang::t("неизвестный ключ", "unknown key")),
+                    _ => return fail(crate::lang::t("config.unknown_key")),
                 }
             }
         }
@@ -798,10 +783,10 @@ fn parse_service(id: &str, v: &Value, pre: &str, problems: &mut Vec<String>) -> 
     }
     if !kind.is_empty() {
         if knobs {
-            return fail(crate::lang::t("укажите либо type, либо systemctl / iface / toggle", "specify either type, or systemctl / iface / toggle"));
+            return fail(crate::lang::t("config.specify_either_type_or_systemctl"));
         }
         let Some((unit, iface, on, off, idle)) = preset(&kind) else {
-            return fail(crate::lang::t("type может быть только unit:ИМЯ или unit:ИМЯ:ИНТЕРФЕЙС - службу VPN опишите полями systemctl, iface и toggle", "type can only be unit:NAME or unit:NAME:IFACE - describe a VPN service with the systemctl, iface and toggle keys"));
+            return fail(crate::lang::t("config.type_can_only_be_unit"));
         };
         s.unit = unit;
         s.iface = iface;
@@ -810,10 +795,10 @@ fn parse_service(id: &str, v: &Value, pre: &str, problems: &mut Vec<String>) -> 
         s.idle = idle;
     } else {
         if s.unit.is_empty() && s.iface.is_empty() {
-            return fail(crate::lang::t("нужен systemctl или iface - иначе не узнать, включена ли служба", "systemctl or iface is required - otherwise it is impossible to tell whether the service is on"));
+            return fail(crate::lang::t("config.systemctl_or_iface_is_required"));
         }
         if s.unit.is_empty() && (s.on.is_empty() || s.off.is_empty()) {
-            return fail(crate::lang::t("без systemctl нужны обе команды toggle: on и off", "without systemctl both toggle commands are required: on and off"));
+            return fail(crate::lang::t("config.without_systemctl_both_toggle_comman"));
         }
         s.idle = !s.on.is_empty();
     }
@@ -844,14 +829,14 @@ fn replace_sudo(cmd: &str) -> String {
 }
 
 fn parse_tunnel(id: &str, v: &Value, pre: &str, problems: &mut Vec<String>) -> Option<Tunnel> {
-    let name = tr!("{pre}туннель {}: ", "{pre}tunnel {}: ", clean(id, 20));
+    let name = tr!("config.pretunnel_v1", pre = pre, v1 = clean(id, 20));
     let mut fail = |why: &str| {
         problems.push(format!("{name}{why}"));
         None
     };
-    let Value::Object(d) = v else { return fail(crate::lang::t("ожидались фигурные скобки", "curly braces were expected")) };
+    let Value::Object(d) = v else { return fail(crate::lang::t("config.curly_braces_were_expected")) };
     if !safe_name(id) {
-        return fail(crate::lang::t("недопустимое имя", "invalid name"));
+        return fail(crate::lang::t("config.invalid_name"));
     }
     let mut t = Tunnel {
         id: id.into(),
@@ -887,14 +872,14 @@ fn parse_tunnel(id: &str, v: &Value, pre: &str, problems: &mut Vec<String>) -> O
             "browser" if s.is_empty() => {}
             "browser" => match local_path(&s) {
                 Some(p) => t.browser = p,
-                None => return fail(crate::lang::t("browser: нужен полный путь к программе браузера", "browser: the full path to the browser program is required")),
+                None => return fail(crate::lang::t("config.browser_the_full_path_to")),
             },
             "requires" => match val {
                 Value::String(list) => t.requires = list.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
                 Value::Array(a) => t.requires = a.iter().map(text).collect(),
                 _ => {}
             },
-            _ => return fail(crate::lang::t("неизвестный ключ", "unknown key")),
+            _ => return fail(crate::lang::t("config.unknown_key")),
         }
     }
     if kind.is_empty() {
@@ -903,27 +888,24 @@ fn parse_tunnel(id: &str, v: &Value, pre: &str, problems: &mut Vec<String>) -> O
     t.socks = match kind.as_str() {
         "socks" => true,
         "forward" => false,
-        _ => return fail(crate::lang::t("type должен быть forward или socks", "type must be forward or socks")),
+        _ => return fail(crate::lang::t("config.type_must_be_forward_or")),
     };
     // у прокси порт можно не задавать (0 - свободный порт выбирается сам)
     if t.port < 1024 && !(t.socks && t.port == 0 && !port_given) {
-        return fail(crate::lang::t("port (локальный) должен быть от 1024 до 65535", "port (local) must be from 1024 to 65535"));
+        return fail(crate::lang::t("config.port_local_must_be_from"));
     }
     if t.requires.iter().any(|r| !safe_name(r)) {
-        return fail(crate::lang::t("недопустимое имя в requires", "invalid name in requires"));
+        return fail(crate::lang::t("config.invalid_name_in_requires"));
     }
     if t.socks {
         if !path.is_empty() || https {
-            return fail(crate::lang::t(
-                "path и https - только для проброса порта; для socks пишите url целиком",
-                "path and https are only for port forwarding; for socks write the whole url",
-            ));
+            return fail(crate::lang::t("config.path_and_https_are_only"));
         }
         if !safe_url(&t.url) {
-            return fail(crate::lang::t("ссылка должна быть обычным адресом http(s) без пробелов и кавычек", "the link must be a plain http(s) address without spaces or quotes"));
+            return fail(crate::lang::t("config.the_link_must_be_a"));
         }
         if !t.profile.is_empty() && !safe_name(&t.profile) {
-            return fail(crate::lang::t("недопустимое имя профиля", "invalid profile name"));
+            return fail(crate::lang::t("config.invalid_profile_name"));
         }
     } else {
         match to.rsplit_once(':') {
@@ -931,10 +913,10 @@ fn parse_tunnel(id: &str, v: &Value, pre: &str, problems: &mut Vec<String>) -> O
                 t.remote_host = h.into();
                 t.remote_port = p.parse().unwrap();
             }
-            _ => return fail(crate::lang::t("to: нужен адрес:порт за машиной", "to: an address:port behind the machine is required")),
+            _ => return fail(crate::lang::t("config.to_an_address_port_behind")),
         }
         if !t.url.is_empty() && !path.is_empty() {
-            return fail(crate::lang::t("укажите либо path, либо url", "specify either path or url"));
+            return fail(crate::lang::t("config.specify_either_path_or_url"));
         }
         if t.url.is_empty() {
             // ссылку на свой конец туннеля программа собирает сама
@@ -942,7 +924,7 @@ fn parse_tunnel(id: &str, v: &Value, pre: &str, problems: &mut Vec<String>) -> O
                 path = "/".into();
             }
             if !safe_path_part(&path) {
-                return fail(crate::lang::t("path: должен начинаться с / и не содержать пробелов и кавычек", "path: must start with / and contain no spaces or quotes"));
+                return fail(crate::lang::t("config.path_must_start_with_and"));
             }
             t.url = format!("{}://localhost:{}{}", if https { "https" } else { "http" }, t.port, path);
         }
@@ -951,7 +933,7 @@ fn parse_tunnel(id: &str, v: &Value, pre: &str, problems: &mut Vec<String>) -> O
             .iter()
             .any(|p| t.url.strip_prefix(p).map(|r| r.starts_with(&format!("{}/", t.port))).unwrap_or(false));
         if !safe_url(&t.url) || !local {
-            return fail(&tr!("ссылка должна вести на http://localhost:{}/...", "the link must point to http://localhost:{}/...", t.port));
+            return fail(&tr!("config.the_link_must_point_to", port = t.port));
         }
     }
     Some(t)
