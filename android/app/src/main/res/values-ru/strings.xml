@@ -83,7 +83,7 @@
     <string name="pair_camera_denied">Нет доступа к камере. Используйте «Из файла» или разрешите камеру в настройках системы.</string>
     <string name="pair_scan">Сканировать QR-код</string>
     <string name="pair_from_file">Из файла</string>
-    <string name="pair_scan_hint">Наведите камеру на QR-код в окне трея.</string>
+    <string name="pair_scan_hint">Держите телефон в 30–40 см от экрана, чтобы QR целиком был в кадре. Нечётко - коснитесь экрана для фокуса.</string>
     <string name="pair_not_qr">Это не QR-код настроек</string>
     <string name="pair_code_prompt">Введите одноразовый код, показанный рядом с QR-кодом на компьютере.</string>
     <string name="pair_locked">Слишком много неверных кодов. Сделайте новый QR-код в трее и попробуйте снова.</string>

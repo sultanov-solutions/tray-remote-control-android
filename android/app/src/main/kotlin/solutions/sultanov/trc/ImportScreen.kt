@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -70,6 +71,7 @@ import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** Импорт настроек с компьютера: QR (камера или файл) -> код -> предпросмотр -> импорт. Пока не нажат «Импорт», ничего не сохраняется. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -162,7 +164,16 @@ private fun QrScanner(modifier: Modifier, onText: (String) -> Unit) {
                     }
                 }
                 provider.unbindAll()
-                provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                val camera = provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                // вплотную к монитору камера не фокусируется: приближение x2 даёт держать телефон дальше,
+                // а фокус - по центру кадра, где QR; касание экрана - перефокусировать
+                camera.cameraControl.setZoomRatio(2f)
+                val focus = {
+                    val point = view.meteringPointFactory.createPoint(view.width / 2f, view.height / 2f)
+                    camera.cameraControl.startFocusAndMetering(FocusMeteringAction.Builder(point).setAutoCancelDuration(2, TimeUnit.SECONDS).build())
+                }
+                view.post { focus() }
+                view.setOnClickListener { focus() }
             }, ContextCompat.getMainExecutor(c))
         }
     }, modifier)

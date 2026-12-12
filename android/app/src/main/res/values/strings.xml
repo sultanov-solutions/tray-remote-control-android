@@ -83,7 +83,7 @@
     <string name="pair_camera_denied">No camera access. Use \"From file\" instead, or allow the camera in the system settings.</string>
     <string name="pair_scan">Scan QR code</string>
     <string name="pair_from_file">From file</string>
-    <string name="pair_scan_hint">Point the camera at the QR code in the tray window.</string>
+    <string name="pair_scan_hint">Hold the phone 30–40 cm from the screen with the whole QR in the frame. Blurry - tap the screen to focus.</string>
     <string name="pair_not_qr">This is not a settings QR code</string>
     <string name="pair_code_prompt">Enter the one-time code shown next to the QR code on the computer.</string>
     <string name="pair_locked">Too many wrong codes. Make a new QR code in the tray and try again.</string>
