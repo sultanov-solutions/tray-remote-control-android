@@ -5,6 +5,7 @@
 pub mod lang;
 pub mod actions;
 pub mod config;
+pub mod files;
 pub mod keys;
 pub mod import;
 pub mod kube;

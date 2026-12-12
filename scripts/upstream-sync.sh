@@ -4,7 +4,7 @@
 # Файл, скопированный почти целиком, - трёхстороннее слияние (git merge-file): база - файл трея на
 # прошлой синхронизации, «их» - на новом выпуске, «наш» - файл ядра. Кусок, который в ядре вырезан
 # (наша сторона конфликта пуста), остаётся вырезанным. Из файла, откуда взяты лишь отдельные
-# функции (режим items), переносятся только изменения этих функций. Остальные конфликты остаются с
+# функций и типов (режим items), переносятся только изменения этих частей. Остальные конфликты остаются с
 # метками для ручного разбора. Пишет в $GITHUB_OUTPUT: changed=true|false, conflicts=N, tag=vX.Y.Z.
 set -euo pipefail
 tray=${1:?папка клона трея}
@@ -18,7 +18,7 @@ out "tag=$tag"
 if [ "$base" = "$target" ]; then out "changed=false"; out "conflicts=0"; exit 0; fi
 
 # файл трея -> файл ядра
-map="src/pair.rs:core/src/pair.rs src/config.rs:core/src/config.rs src/poll.rs:core/src/poll.rs src/lang.rs:core/src/lang.rs src/kube.rs:core/src/kube.rs:items src/ssh.rs:core/src/ssh_text.rs:items lang/ru.json:core/lang/ru.json lang/en.json:core/lang/en.json"
+map="src/pair.rs:core/src/pair.rs src/config.rs:core/src/config.rs src/poll.rs:core/src/poll.rs src/lang.rs:core/src/lang.rs src/kube.rs:core/src/kube.rs:items src/ssh.rs:core/src/ssh_text.rs:items src/files.rs:core/src/files.rs:items lang/ru.json:core/lang/ru.json lang/en.json:core/lang/en.json"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 total=0
 for pair in $map; do
@@ -33,16 +33,24 @@ for pair in $map; do
     left=$(python3 - "$tmp/base" "$tmp/theirs" "$to" <<'PY'
 import re, sys
 # функции верхнего уровня: от строк /// и #[ над `fn ИМЯ` до строки "}"
+# Кроме функций переносятся struct / const / type / static (ключ "kind ИМЯ"), блоки impl и thread_local!
+# (ключ - строка заголовка): у const и type конец - строка с ";", у остальных - строка "}".
 def items(text):
     lines, found, i = text.split("\n"), {}, 0
     while i < len(lines):
         m = re.match(r"(pub(\(crate\))? )?fn (\w+)", lines[i])
-        if m:
+        k = re.match(r"(pub(\(crate\))? )?(struct|const|type|static) (\w+)", lines[i])
+        h = re.match(r"(impl\b.*|thread_local!.*) \{$", lines[i])
+        key = m.group(3) if m else k.group(3) + " " + k.group(4) if k else lines[i] if h else None
+        if key:
             s = i
             while s > 0 and (lines[s - 1].startswith("///") or lines[s - 1].startswith("#[")): s -= 1
             e = i
-            while e < len(lines) and lines[e] != "}": e += 1
-            found[m.group(3)] = (s, e)
+            if k and k.group(3) in ("const", "type", "static"):
+                while e < len(lines) and not lines[e].endswith(";"): e += 1
+            else:
+                while e < len(lines) and lines[e] != "}": e += 1
+            found[key] = (s, e)
             i = e
         i += 1
     return lines, found

@@ -41,6 +41,9 @@ miniz_oxide = "0.9"
 base64 = "0.23"
 getrandom = "0.4"
 
+# files.rs (папки целиком, общий с треем): та же версия и признаки, что в трее
+tar = { version = "0.4", default-features = false }
+
 [dev-dependencies]
 # Программный подписывающий для теста входа внешним ключом; уже в дереве зависимостей (через russh)
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }

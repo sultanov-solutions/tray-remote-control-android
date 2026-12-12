@@ -323,6 +323,17 @@ impl Session {
         })
     }
 
+    /// Канал для команды без терминала, чтобы гнать данные потоком (файлы): ввод и вывод читает вызывающий.
+    pub fn open_exec(&self, command: &str) -> Result<russh::Channel<client::Msg>, String> {
+        let Some(handle) = &self.handle else { return Err(crate::phone_lang::t("phone.session_closed").into()) };
+        rt().block_on(async {
+            let timed = |e: russh::Error| crate::ssh_text::explain(&e.to_string());
+            let ch = tokio::time::timeout(CONNECT_TIMEOUT, handle.channel_open_session()).await.map_err(|_| crate::ssh_text::explain("timed out"))?.map_err(timed)?;
+            ch.exec(true, command).await.map_err(timed)?;
+            Ok(ch)
+        })
+    }
+
     pub fn close(self) {}
 }
 

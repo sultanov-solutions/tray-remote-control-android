@@ -510,6 +510,166 @@ fn ecdsa_external_signer() {
     assert!(!r.online && r.error.contains("not accepted"), "{}", r.error);
 }
 
+struct Sink(std::sync::Mutex<Vec<u8>>);
+impl trc_core::files::phone::ByteSink for Sink {
+    fn write(&self, data: Vec<u8>) -> Result<(), SshError> {
+        self.0.lock().unwrap().extend(data);
+        Ok(())
+    }
+}
+/// Источник байт для загрузки: `data`, не больше `max` за раз; после `stop_after` байт просит отмену.
+struct Src(std::sync::Mutex<std::io::Cursor<Vec<u8>>>);
+impl trc_core::files::phone::ByteSource for Src {
+    fn read(&self, max: u32) -> Result<Vec<u8>, SshError> {
+        use std::io::Read;
+        let mut b = vec![0u8; max as usize];
+        let n = self.0.lock().unwrap().read(&mut b).unwrap();
+        b.truncate(n);
+        Ok(b)
+    }
+}
+/// Наблюдатель: ход в `.0`; `.1` - после скольки опросов `cancelled` просить отмену (0 - никогда), `.2` - число опросов.
+struct Obs(std::sync::atomic::AtomicU64, u64, std::sync::atomic::AtomicU64);
+impl trc_core::files::phone::TransferObserver for Obs {
+    fn progress(&self, done: u64, _: u64) {
+        self.0.store(done, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn cancelled(&self) -> bool {
+        self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 > self.1 && self.1 != 0
+    }
+}
+
+#[test]
+#[ignore = "needs sshd and ssh-keygen (build container); run: docker/build.sh test"]
+#[allow(clippy::result_large_err)]
+fn files_on_machine() {
+    use trc_core::files::phone::*;
+    trc_core::lang::pin("en");
+    let dir = std::env::temp_dir().join(format!("trc-ssh-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = scopeguard(dir.clone());
+    let client = dir.join("client");
+    keygen(&client);
+    let authorized = dir.join("authorized_keys");
+    std::fs::copy(dir.join("client.pub"), &authorized).unwrap();
+    let (s1, port, host) = start_sshd(&dir, "a", &authorized);
+    let _guard = Sshd(vec![s1]);
+    let fp = fingerprint_of(&host.with_extension("pub"));
+    let me = user();
+    let settings = format!(r#"{{ "machines": {{ "dev": {{ "host": "127.0.0.1", "port": {port}, "user": "{me}", "docker": true }} }} }}"#);
+    let key = std::fs::read_to_string(&client).unwrap();
+    let keys = || vec![PhoneKey { name: "imported".into(), kind: KeyKind::Imported }];
+    let fps = || std::collections::HashMap::from([(format!("127.0.0.1:{port}"), fp.clone())]);
+    let signer = || Arc::new(NoSigner(key.clone()));
+    let work = dir.join("work 'q' $x");
+    std::fs::create_dir_all(&work).unwrap();
+    let w = work.display().to_string();
+    macro_rules! call {
+        ($f:ident $(, $a:expr)*) => { trc_core::files::phone::$f(settings.clone(), "dev".into(), FilesTarget::Machine, keys(), Some("imported".into()), signer(), fps() $(, $a)*) };
+    }
+    let err = |r: Result<(), SshError>| r.unwrap_err().to_string();
+
+    // домашняя папка и содержимое
+    let home = call!(files_list, "~".into()).unwrap();
+    assert!(home.path.starts_with('/'));
+    std::fs::write(work.join("b.txt"), "hello").unwrap();
+    std::fs::create_dir(work.join("sub")).unwrap();
+    let l = call!(files_list, w.clone()).unwrap();
+    assert_eq!(l.path, w);
+    assert_eq!(l.entries.iter().map(|e| (e.name.as_str(), e.kind == FileKind::Dir)).collect::<Vec<_>>(), [("sub", true), ("b.txt", false)]);
+    assert_eq!(l.entries[1].size, 5);
+
+    // mkdir, rename, delete (с пробелами и кавычками в именах)
+    call!(files_mkdir, w.clone(), "new 'dir' $y".into()).unwrap();
+    assert!(work.join("new 'dir' $y").is_dir());
+    call!(files_rename, w.clone(), "new 'dir' $y".into(), "moved".into()).unwrap();
+    assert!(work.join("moved").is_dir() && !work.join("new 'dir' $y").exists());
+    assert!(err(call!(files_rename, w.clone(), "moved".into(), "sub".into())).contains("already taken"), "занятое имя не затирается");
+    call!(files_delete, w.clone(), "moved".into(), false).unwrap();
+    std::fs::write(work.join("sub").join("f"), "x").unwrap();
+    assert!(call!(files_delete, w.clone(), "sub".into(), false).is_err(), "непустая папка без all не удаляется");
+    call!(files_delete, w.clone(), "sub".into(), true).unwrap();
+    assert!(!work.join("sub").exists());
+
+    // запись и чтение
+    let f = format!("{w}/e.txt");
+    call!(files_write, f.clone(), "строка 1\nline 2\n".as_bytes().to_vec()).unwrap();
+    let t = call!(files_read, f.clone(), 1 << 20).unwrap();
+    assert_eq!((t.text.as_str(), t.truncated), ("строка 1\nline 2\n", false));
+    assert!(call!(files_read, f.clone(), 4).unwrap().truncated);
+    std::fs::write(work.join("bin"), [0u8, 1, 2]).unwrap();
+    assert!(call!(files_read, format!("{w}/bin"), 100).unwrap_err().to_string().contains("not a text file"));
+    assert!(call!(files_read, w.clone(), 100).is_err(), "папка - не файл");
+
+    // недопустимые имена и пути: отказ до сети
+    for bad in ["../x", "/abs", "a\nb", "a\0b", "..", ""] {
+        assert!(call!(files_mkdir, w.clone(), bad.into()).is_err(), "{bad:?}");
+        assert!(call!(files_rename, w.clone(), "e.txt".into(), bad.into()).is_err(), "{bad:?}");
+        assert!(call!(files_delete, w.clone(), bad.into(), true).is_err(), "{bad:?}");
+    }
+    assert!(call!(files_list, "rel/path".into()).is_err() && call!(files_list, "/a\nb".into()).is_err());
+    assert!(call!(files_delete, "/".into(), "etc".into(), true).is_err(), "корень целиком не удаляется");
+
+    // загрузка и скачивание нескольких МиБ, ход идёт
+    let big: Vec<u8> = (0..5_000_000u32).map(|i| (i % 251) as u8).collect();
+    let obs = || Arc::new(Obs(Default::default(), 0, Default::default()));
+    let up = |name: &str, data: &[u8], o: Arc<Obs>| call!(files_upload, w.clone(), name.into(), data.len() as u64, Arc::new(Src(std::sync::Mutex::new(std::io::Cursor::new(data.to_vec())))), o);
+    let o = obs();
+    up("big.bin", &big, o.clone()).unwrap();
+    assert_eq!(std::fs::read(work.join("big.bin")).unwrap(), big);
+    assert_eq!(o.0.load(std::sync::atomic::Ordering::SeqCst), big.len() as u64);
+    let sink = Arc::new(Sink(Default::default()));
+    let n = call!(files_download, format!("{w}/big.bin"), sink.clone(), obs()).unwrap();
+    assert_eq!((n, sink.0.lock().unwrap().as_slice()), (big.len() as u64, big.as_slice()));
+    // существующий файл заменяется целиком
+    up("big.bin", b"short", obs()).unwrap();
+    assert_eq!(std::fs::read(work.join("big.bin")).unwrap(), b"short");
+    // папку на месте файла не заменить
+    std::fs::create_dir(work.join("isdir")).unwrap();
+    assert!(up("isdir", b"x", obs()).is_err() && work.join("isdir").is_dir());
+    let parts = |d: &Path| std::fs::read_dir(d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".part")).count();
+    assert_eq!(parts(&work), 0, "временный файл убран после сбоя");
+
+    // отмена посреди загрузки: цели нет, временного файла нет
+    let r = up("cancelled.bin", &big, Arc::new(Obs(Default::default(), 20, Default::default())));
+    assert!(r.is_err() && !work.join("cancelled.bin").exists() && parts(&work) == 0, "{r:?}");
+    // отмена посреди скачивания
+    let sink = Arc::new(Sink(Default::default()));
+    std::fs::write(work.join("big2.bin"), &big).unwrap();
+    assert!(call!(files_download, format!("{w}/big2.bin"), sink.clone(), Arc::new(Obs(Default::default(), 20, Default::default()))).is_err());
+    assert!(sink.0.lock().unwrap().len() < big.len());
+    // не обычный файл не скачивается
+    assert!(call!(files_download, "/dev/zero".into(), sink.clone(), obs()).is_err());
+
+    // папка целиком (нужен tar на машине)
+    if have("tar") {
+        let tree = work.join("tree");
+        std::fs::create_dir_all(tree.join("in/deep")).unwrap();
+        std::fs::write(tree.join("a.txt"), "a").unwrap();
+        std::fs::write(tree.join("in/deep/b.bin"), &big).unwrap();
+        std::os::unix::fs::symlink("/etc", tree.join("link")).unwrap();
+        let into = dir.join("got");
+        let r = call!(files_download_folder, w.clone(), "tree".into(), into.display().to_string(), obs()).unwrap();
+        assert_eq!((r.files, r.skipped), (2, 1), "{}", r.warning);
+        assert_eq!(std::fs::read(PathBuf::from(&r.path).join("in/deep/b.bin")).unwrap(), big);
+        assert!(!PathBuf::from(&r.path).join("link").exists());
+        assert!(call!(files_download_folder, w.clone(), "..".into(), into.display().to_string(), obs()).is_err());
+        assert!(call!(files_download_folder, w.clone(), "nope".into(), into.display().to_string(), obs()).is_err());
+        assert_eq!(std::fs::read_dir(&into).unwrap().count(), 1, "от неудачной попытки папок не осталось");
+    }
+
+    // ключ хоста не обходится
+    let r = trc_core::files::phone::files_list(settings.clone(), "dev".into(), FilesTarget::Machine, keys(), Some("imported".into()), signer(), Default::default(), "~".into());
+    assert!(matches!(r, Err(SshError::HostKeyUnknown { .. })));
+    // контейнер: плохое имя и чужое имя - отказ
+    let c = |n: &str| trc_core::files::phone::files_list(settings.clone(), "dev".into(), FilesTarget::Container { name: n.into() }, keys(), Some("imported".into()), signer(), fps(), "~".into());
+    for bad in ["a b", "$(id)", "-rf", ""] {
+        assert!(c(bad).unwrap_err().to_string().contains("invalid container name"), "{bad}");
+    }
+    assert!(c("trc-no-such-container").is_err());
+}
+
 /// Стирает временную папку при выходе из теста.
 fn scopeguard(dir: PathBuf) -> impl Drop {
     struct G(PathBuf);

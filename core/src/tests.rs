@@ -249,3 +249,123 @@ fn units_for_the_settings_pick_list() {
     assert_eq!(pairs, [("ssh", "active, running"), ("bad", "failed, failed"), ("wg-quick@wg0", "inactive, dead"), ("netbird", "disabled"), ("wg-quick@", "disabled")]);
     assert!(poll::service_units("junk").is_empty());
 }
+
+#[test]
+fn remote_listing() {
+    use crate::files::{name_ok, parse_list, path_ok};
+    // ответ машины: содержимое папки
+    let (path, list) = parse_list("/srv/sites\nf\t120\t1765300000.5\tb file.txt\nd\t4096\t1765300001.0\tZeta\nd\t4096\t1\talpha\nN\t0\t0\tbroken\n", "/srv/sites/");
+    assert_eq!(path, "/srv/sites");
+    assert_eq!(list.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["alpha", "Zeta", "b file.txt", "broken"], "папки первыми, дальше по алфавиту");
+    assert_eq!((list[2].kind, list[2].size, list[2].mtime), ('f', 120, 1765300000));
+    let (_, plain) = parse_list("/x\nsub/\nfile\n", "/x");
+    assert_eq!((plain[0].kind, plain[0].name.as_str(), plain[1].kind), ('d', "sub", 'f'), "запасной ответ ls");
+    assert!(path_ok("/a b/c") && !path_ok("a/b") && !path_ok("/a\nb"));
+    assert!(name_ok("a 'b' $c.txt") && !name_ok("a/b") && !name_ok("..") && !name_ok(""));
+}
+
+#[test]
+fn names_from_machines_stay_in_their_folder() {
+    use crate::files::{inside, local_name_ok};
+    use std::path::Path;
+    for good in ["a.txt", "папка $x", "-n.txt", ".env", "a 'b'"] {
+        assert!(local_name_ok(good), "{good}");
+    }
+    for bad in ["COM¹", "conin$", "CONOUT$.txt", "D:", "C:x", "a:b", "..\\..\\x", "a\\b", "x?", "con", "CON.txt", "lpt1", "name.", "name ", "..", ".", "", "a/b"] {
+        assert!(!local_name_ok(bad), "{bad}");
+    }
+    assert_eq!(inside(Path::new("./sub/f.txt")).unwrap(), Path::new("sub").join("f.txt"));
+    assert_eq!(inside(Path::new("./")).unwrap(), Path::new(""));
+    for bad in ["./../x", "/x", "./sub/../../x", "./C:/Users/x", "./a\\..\\..\\x", "./con"] {
+        assert!(inside(Path::new(bad)).is_none(), "{bad}");
+    }
+}
+
+/// Поток tar с машины, которой нельзя доверять: распаковка не выходит за пределы папки.
+#[test]
+fn hostile_folder_stream_stays_inside() {
+    fn entry(out: &mut Vec<u8>, path: &str, kind: tar::EntryType, link: &str, body: &[u8]) {
+        let mut h = tar::Header::new_gnu();
+        h.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+        h.as_old_mut().linkname[..link.len()].copy_from_slice(link.as_bytes());
+        h.set_entry_type(kind);
+        h.set_size(body.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        out.extend_from_slice(h.as_bytes());
+        out.extend_from_slice(body);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+    }
+    use tar::EntryType::{Directory, Link, Regular, Symlink};
+    let mut t = Vec::new();
+    entry(&mut t, "./", Directory, "", b"");
+    entry(&mut t, "./ok.txt", Regular, "", b"hello");
+    entry(&mut t, "./../evil.txt", Regular, "", b"x");
+    entry(&mut t, "./sub/again.txt", Link, "./ok.txt", b"");
+    entry(&mut t, "./outside.txt", Link, "./../../etc/passwd", b"");
+    entry(&mut t, "./s", Symlink, "/etc", b"");
+    entry(&mut t, "./con", Regular, "", b"x");
+    entry(&mut t, "./a:b", Regular, "", b"x");
+    entry(&mut t, "./sub/../../x.txt", Regular, "", b"x");
+    entry(&mut t, "/abs.txt", Regular, "", b"x");
+    t.extend_from_slice(&[0u8; 1024]);
+
+    let base = std::env::temp_dir().join(format!("trc-unpack-{}", std::process::id()));
+    let dest = base.join("top");
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut tree = crate::files::Tree::default();
+    let broken = crate::files::unpack(&t[..], &dest, &mut tree);
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).ok();
+    assert_eq!(broken, "");
+    assert_eq!(read(&dest.join("ok.txt")).as_deref(), Some("hello"));
+    assert_eq!(read(&dest.join("sub").join("again.txt")).as_deref(), Some("hello"), "второе имя файла - копией");
+    assert_eq!((tree.files, tree.skipped), (2, 7), "{tree:?}");
+    assert!(!base.join("evil.txt").exists() && !dest.join("s").exists() && !dest.join("outside.txt").exists());
+    let mut names: Vec<String> = std::fs::read_dir(&dest).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["ok.txt", "sub"]);
+    let _ = std::fs::remove_dir_all(&base);
+
+    // служебная запись в гигабайт: поток обрывается на заголовке, память не тратится
+    let mut huge = Vec::new();
+    entry(&mut huge, "././@LongLink", tar::EntryType::GNULongName, "", b"");
+    let size = format!("{:011o}", 3u64 << 30);
+    huge[124..135].copy_from_slice(size.as_bytes());
+    let mut h = tar::Header::from_byte_slice(&huge[..512]).clone();
+    h.set_cksum();
+    huge[..512].copy_from_slice(h.as_bytes());
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut tree = crate::files::Tree::default();
+    let broken = crate::files::unpack(&huge[..], &dest, &mut tree);
+    assert!(!broken.is_empty() && tree.files == 0, "огромная служебная запись должна остановить поток: {broken:?}");
+
+    // размер больше 64 бит в двоичном виде - подлог, поток останавливается
+    let mut forged = Vec::new();
+    entry(&mut forged, "./x.txt", Regular, "", b"");
+    forged[124] = 0x80;
+    forged[125] = 1;
+    forged[132..136].copy_from_slice(&[0, 0, 2, 0]);
+    let mut h = tar::Header::from_byte_slice(&forged[..512]).clone();
+    h.set_cksum();
+    forged[..512].copy_from_slice(h.as_bytes());
+    let mut tree = crate::files::Tree::default();
+    assert!(!crate::files::unpack(&forged[..], &dest, &mut tree).is_empty(), "подлог размера должен остановить поток");
+    assert_eq!(crate::files::header_size(&[0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0]), Some(512));
+    assert_eq!(crate::files::header_size(b"00000001000 "), Some(512));
+
+    // обычное длинное имя (своя служебная запись) проходит
+    let mut normal = Vec::new();
+    {
+        let mut b = tar::Builder::new(&mut normal);
+        let long = format!("./{}file.txt", "папка-с-длинным-именем/".repeat(6)); // путь длиннее 100 байт
+        let mut hd = tar::Header::new_gnu();
+        hd.set_size(2);
+        hd.set_mode(0o644);
+        b.append_data(&mut hd, &long, &b"ok"[..]).unwrap();
+        b.finish().unwrap();
+    }
+    let mut tree = crate::files::Tree::default();
+    assert_eq!(crate::files::unpack(&normal[..], &dest, &mut tree), "");
+    assert_eq!(tree.files, 1, "{tree:?}");
+    let _ = std::fs::remove_dir_all(&base);
+}

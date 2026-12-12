@@ -33,5 +33,9 @@
   "phone.docker_off": "Docker is not enabled for this machine in the settings",
   "phone.bad_container": "invalid container name",
   "phone.container_unknown": "container {name} is not in the machine's current list",
-  "phone.bad_terminal_size": "the terminal size is out of range"
+  "phone.bad_terminal_size": "the terminal size is out of range",
+  "phone.cancelled": "Cancelled",
+  "phone.not_text": "This is not a text file (binary or not UTF-8)",
+  "phone.too_big": "The data is too large for this action",
+  "phone.not_regular_file": "This is not a regular file (a folder or a device)"
 }

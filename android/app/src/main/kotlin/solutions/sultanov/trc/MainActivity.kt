@@ -35,7 +35,11 @@ class MainActivity : ComponentActivity() {
                     composable("machines") { MachinesScreen(vm, { nav.navigate("machine/${Uri.encode(it)}") }, { nav.navigate("edit?id=${it?.let(Uri::encode).orEmpty()}") }, { nav.navigate("settings") }, { nav.navigate("keys") }, { nav.navigate("import") }) }
                     composable("machine/{id}") {
                         val id = it.arguments?.getString("id").orEmpty()
-                        MachineScreen(vm, id, { nav.navigate("edit?id=${Uri.encode(id)}") }, { kind, arg -> nav.navigate("term/${Uri.encode(id)}?kind=$kind&arg=${Uri.encode(arg)}") }) { nav.popBackStack() }
+                        MachineScreen(vm, id, { nav.navigate("edit?id=${Uri.encode(id)}") }, { kind, arg -> nav.navigate("term/${Uri.encode(id)}?kind=$kind&arg=${Uri.encode(arg)}") }, { ctr -> nav.navigate("files/${Uri.encode(id)}?ctr=${Uri.encode(ctr)}") }) { nav.popBackStack() }
+                    }
+                    composable("files/{id}?ctr={ctr}") {
+                        val a = it.arguments
+                        FilesScreen(vm, a?.getString("id").orEmpty(), a?.getString("ctr").orEmpty()) { nav.popBackStack() }
                     }
                     composable("term/{id}?kind={kind}&arg={arg}") {
                         val a = it.arguments

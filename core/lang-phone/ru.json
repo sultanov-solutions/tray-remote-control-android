@@ -33,5 +33,9 @@
   "phone.docker_off": "Docker для этой машины в настройках не включён",
   "phone.bad_container": "недопустимое имя контейнера",
   "phone.container_unknown": "контейнера {name} нет в текущем списке машины",
-  "phone.bad_terminal_size": "размер терминала вне допустимого"
+  "phone.bad_terminal_size": "размер терминала вне допустимого",
+  "phone.cancelled": "Отменено",
+  "phone.not_text": "Это не текстовый файл (двоичный или не UTF-8)",
+  "phone.too_big": "Слишком много данных для этого действия",
+  "phone.not_regular_file": "Это не обычный файл (папка или устройство)"
 }

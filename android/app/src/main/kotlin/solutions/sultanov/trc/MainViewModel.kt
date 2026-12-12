@@ -221,6 +221,18 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Всё, что ядру нужно для входа на машину: файлы идут тем же путём, что опрос и действия. Звать не из главного потока не обязательно, но нет ключа - ошибка. */
+    class Login(val settings: String, val keys: List<PhoneKey>, val defaultKey: String?, val signer: KeySigner, val fingerprints: Map<String, String>)
+
+    fun login(): Login {
+        val st = _s.value
+        if (st.keys.isEmpty()) throw SshException.Failed(app.getString(R.string.err_no_key))
+        return Login(st.settings ?: "", phoneKeys(st), defaultKeyName(st), signer, st.fingerprints)
+    }
+
+    /** Ключ хоста не принят при работе с файлами: вопрос уходит в очередь, как у остальных действий. */
+    fun hostKey(e: SshException) { untrusted(e) }
+
     fun containerOp(id: String, name: String, op: ContainerOp) = act(id, "ctr:$name") { st, keys -> containerAction(st.settings ?: "", id, name, op, keys, defaultKeyName(st), signer, st.fingerprints) }
 
     /** Одно действие на машину за раз: итог уходит в `notice`, потом машина опрашивается заново. */
