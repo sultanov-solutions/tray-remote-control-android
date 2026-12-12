@@ -54,6 +54,7 @@
     <string name="trust">Trust</string>
     <string name="changed_title">Host key changed</string>
     <string name="open_keys">Open Keys</string>
+    <string name="licenses">Open-source licenses</string>
     <string name="keys">Keys</string>
     <string name="keys_count">Keys: %1$d</string>
     <string name="keys_hint">Give the public key to whoever runs the server; they add it to ~/.ssh/authorized_keys. Private keys never leave the phone.</string>

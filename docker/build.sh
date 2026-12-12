@@ -4,6 +4,7 @@
 #
 #   docker/build.sh test     cargo test (with the sshd integration test) + clippy of core/ + Kotlin unit tests
 #   docker/build.sh apk      debug APK -> dist/trc-android-debug.apk
+#   docker/build.sh release  release APKs (R8, one per ABI + universal) -> dist/; signed when TRC_KEYSTORE_* are set, else unsigned
 #   docker/build.sh shell    shell in the container with the sources in /work/src
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,7 +25,23 @@ case "$WHAT" in
         mkdir -p dist
         docker exec ANDROID_BUILDER cat /work/src/android/app/build/outputs/apk/debug/app-debug.apk > dist/trc-android-debug.apk
         ls -l dist/trc-android-debug.apk ;;
+    release)
+        # ключ - из окружения хоста: файл ключа копируется в контейнер на время сборки и удаляется
+        ENVS=""; KS=""
+        if [ -n "${TRC_KEYSTORE_FILE:-}" ] && [ -n "${TRC_KEYSTORE_PASSWORD:-}" ] && [ -n "${TRC_KEY_ALIAS:-}" ] && [ -n "${TRC_KEY_PASSWORD:-}" ]; then
+            docker cp "$TRC_KEYSTORE_FILE" ANDROID_BUILDER:/tmp/trc.jks
+            KS=1; ENVS="TRC_KEYSTORE_FILE=/tmp/trc.jks TRC_KEYSTORE_PASSWORD=$TRC_KEYSTORE_PASSWORD TRC_KEY_ALIAS=$TRC_KEY_ALIAS TRC_KEY_PASSWORD=$TRC_KEY_PASSWORD"
+        else
+            echo "TRC_KEYSTORE_* not set: building UNSIGNED release APKs"
+        fi
+        trap '[ -z "$KS" ] || docker exec ANDROID_BUILDER rm -f /tmp/trc.jks' EXIT
+        docker exec -i ANDROID_BUILDER env $ENVS sh -c 'cd /work/src/android && ./gradlew --no-daemon --console=plain assembleRelease'
+        mkdir -p dist
+        for f in $(docker exec ANDROID_BUILDER sh -c 'ls /work/src/android/app/build/outputs/apk/release/*.apk'); do
+            docker exec ANDROID_BUILDER cat "$f" > "dist/trc-android-$(basename "$f" | sed 's/^app-//')"
+        done
+        ls -l dist ;;
     shell)
         docker exec -it -w /work/src ANDROID_BUILDER bash ;;
-    *) echo "unknown target: $WHAT (test | apk | shell)"; exit 2 ;;
+    *) echo "unknown target: $WHAT (test | apk | release | shell)"; exit 2 ;;
 esac

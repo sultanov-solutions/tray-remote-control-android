@@ -117,8 +117,9 @@ class MainActivity : FragmentActivity() {
                         TerminalScreen(vm, a?.getString("id").orEmpty(), a?.getString("kind").orEmpty(), a?.getString("arg").orEmpty()) { nav.popBackStack() }
                     }
                     composable("edit?id={id}") { MachineSettingsScreen(vm, it.arguments?.getString("id")?.ifEmpty { null }, { nav.popBackStack("machines", false) }) { nav.popBackStack() } }
-                    composable("settings") { SettingsScreen(vm, { nav.navigate("keys") }, { vm.pairReset(); nav.navigate("import") }, { nav.navigate("import") }) { nav.popBackStack() } }
+                    composable("settings") { SettingsScreen(vm, { nav.navigate("keys") }, { nav.navigate("licenses") }, { vm.pairReset(); nav.navigate("import") }, { nav.navigate("import") }) { nav.popBackStack() } }
                     composable("import") { ImportScreen(vm, { nav.popBackStack() }) { nav.popBackStack("machines", false) } }
+                    composable("licenses") { LicensesScreen { nav.popBackStack() } }
                     composable("keys") { KeysScreen(vm) { nav.popBackStack() } }
                 }
                 TrustDialogs(vm)

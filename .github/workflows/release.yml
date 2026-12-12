@@ -1,0 +1,97 @@
+name: Release
+
+# Pushing a tag like v0.1.0 builds the signed APKs (one per ABI and a universal one) and publishes a release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish, like v0.1.0
+        required: true
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  NDK: 30.0.16248370
+  CARGO_NDK: 4.1.2
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Check the signing secrets
+        env:
+          KS: ${{ secrets.TRC_KEYSTORE_BASE64 }}
+          PW: ${{ secrets.TRC_KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.TRC_KEY_ALIAS }}
+          KPW: ${{ secrets.TRC_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KS" ] || [ -z "$PW" ] || [ -z "$ALIAS" ] || [ -z "$KPW" ]; then
+            echo "::error::Release needs the secrets TRC_KEYSTORE_BASE64, TRC_KEYSTORE_PASSWORD, TRC_KEY_ALIAS, TRC_KEY_PASSWORD (see docs/release.md)"
+            exit 1
+          fi
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/trc.jks"
+          echo "TRC_KEYSTORE_FILE=$RUNNER_TEMP/trc.jks" >> "$GITHUB_ENV"
+      - name: The tag matches the version
+        run: |
+          version=$(sed -n 's/^trcVersion=//p' android/gradle.properties)
+          [ "$TAG" = "v$version" ] || { echo "::error::tag $TAG, but trcVersion is $version"; exit 1; }
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --locked --version "$CARGO_NDK"
+      - name: Core tests
+        run: cargo test --locked
+        working-directory: core
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Android NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" "build-tools;36.0.0" "ndk;$NDK"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+      - name: Release APKs
+        env:
+          TRC_KEYSTORE_PASSWORD: ${{ secrets.TRC_KEYSTORE_PASSWORD }}
+          TRC_KEY_ALIAS: ${{ secrets.TRC_KEY_ALIAS }}
+          TRC_KEY_PASSWORD: ${{ secrets.TRC_KEY_PASSWORD }}
+        # репозитории плагинов иногда не отвечают с раннеров GitHub: одна повторная попытка
+        run: ./gradlew --console=plain assembleRelease || { sleep 30; ./gradlew --console=plain assembleRelease; }
+        working-directory: android
+      - name: Verify signatures and name the files
+        run: |
+          mkdir dist
+          for f in android/app/build/outputs/apk/release/*.apk; do
+            n=$(basename "$f")
+            case "$n" in *unsigned*) echo "::error::$n is not signed"; exit 1 ;; esac
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$f"
+            cp "$f" "dist/trc-android-${TAG}-${n#app-}"
+          done
+          [ "$(ls dist | wc -l)" = 4 ] || { echo "::error::expected 4 APKs"; ls dist; exit 1; }
+          cd dist && for a in *.apk; do sha256sum "$a" > "$a.sha256"; done
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # release notes: the section of CHANGELOG.md for this version
+          awk -v v="${TAG#v}" '/^## \[/{p = index($0, "[" v "]") > 0} p' CHANGELOG.md | sed '1d' > notes.md
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --title "Tray Remote Control for Android $TAG" --notes-file notes.md --verify-tag
+          # GitHub sometimes answers 500 on an upload: three tries
+          for try in 1 2 3; do
+            gh release upload "$TAG" dist/* --clobber && exit 0
+            sleep $((try * 20))
+          done
+          exit 1

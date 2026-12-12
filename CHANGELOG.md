@@ -2,9 +2,22 @@
 
 ## [Unreleased]
 
-- Daily sync of the shared core files with the newest tray release (CI-checked before it reaches main).
-- Repository skeleton: `core/` (trc-core with `lang`, UniFFI), `android/` (Compose app showing the core version), build container, CI.
-- Core: settings parsing and validation (`config`) and the machine poll script and answer parser (`poll`) copied from the tray; Kotlin gets `parse_settings` and `set_language`.
-- Core: SSH transport on russh (ring backend): host-key check before login, jump host, `exec` with output cap and timeout, `poll_machine`; Kotlin gets `poll`. Integration test against a temporary sshd in the build container.
-- SSH key manager: up to 10 named keys; created keys are ECDSA P-256 in the Android Keystore (StrongBox if present) and sign through a UniFFI callback (russh `authenticate_publickey_with`), imported keys stay encrypted with the Keystore wrap key; the key for a machine is the phone key named like the tray key in `identity`, else the default key. Old `key.enc` migrates to a key named `imported`.
-- Terminal: SSH session with a pty (russh) shown by the Termux `terminal-view` / `terminal-emulator` libraries; machine terminal starts `tmux new -A -s trc`, else `screen -xRR -S trc`, else the login shell, and re-attaches after a network drop. Every configured command runs in the terminal like in the tray (the background execution of commands is removed), and a container menu has a console (`docker exec -it`). Extra-keys row, paste, font size.
+First release (0.1.0) in preparation; the date is set when it is cut.
+
+### Added
+
+- Machines screen: the machines of the tray's settings with a status dot and the reason when a machine is not reachable; SSH, optionally through a jump host, one pooled connection per machine while the app is open.
+- Import of the tray's settings from a file or from another computer by an encrypted QR code (camera) or a `.trcpair` file, with a preview of every host fingerprint; the phone keeps its own machine list and can add and edit machines.
+- Actions of a machine as in the tray: services, commands and containers (start, stop, restart, console).
+- Terminal: SSH session with a pty (tmux, screen or the login shell) that re-attaches after a network drop; extra-keys row, paste, font size.
+- Files of a machine and of a container's mounted folders: list, open and edit text, download, upload, rename, delete, new folder, whole folders.
+- English and Russian interface.
+- "Open-source licenses" screen in Settings.
+- Release APKs: one per ABI (arm64-v8a, armeabi-v7a, x86_64) and a universal one, minified with R8, signed with the project key, with `.sha256` files.
+
+### Security
+
+- SSH keys: up to 10 named keys; created keys are ECDSA P-256 in the Android Keystore (StrongBox when present, bound to user authentication for 10 minutes), imported keys are stored encrypted.
+- Host keys are trusted only by an explicit confirmation; a changed host key is refused.
+- Optional app lock with fingerprint or screen lock (on start and after a minute away).
+- No backups of the app's data; only the INTERNET and CAMERA (QR scan, optional) permissions.

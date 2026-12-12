@@ -5,8 +5,29 @@ see which Linux machines are up, restart a service or a container, open a termin
 
 > Русская версия: [README.ru.md](README.ru.md) · Plan: [PLAN.md](PLAN.md) · Developing: [AGENTS.md](AGENTS.md)
 
-**Status: early development.** Only the repository skeleton exists: the app shows the version of the
-Rust core.
+**Status: first release in preparation (0.1.0).**
+
+## What it does
+
+- **Machines:** the list from the tray's settings, with a status dot and the reason when a machine is not reachable (SSH, optionally through a jump host).
+- **Settings import:** from the tray's settings file, or from another computer by QR code (the tray shows it; the phone scans it with the camera, or takes a `.trcpair` file). Imports are validated; notes about odd entries are shown.
+- **Keys:** up to 10 SSH keys. Created keys are ECDSA P-256 in the Android Keystore (the private key never leaves it); imported keys are stored encrypted. Host keys are trusted only by an explicit confirmation and a changed key is refused.
+- **Actions:** services, commands and containers of a machine, as in the tray; every command runs in the terminal.
+- **Terminal:** SSH session with a pty, re-attaches to `tmux` / `screen` after a network drop, extra-keys row, paste, font size.
+- **Files:** browse, download and upload files and whole folders, on the host or inside a container.
+- **Lock:** optional screen lock for the app with the phone's biometrics or screen lock.
+- English and Russian interface; Android 8.0 or newer.
+
+## Install
+
+Download an APK from [Releases](https://github.com/sultanov-solutions/tray-remote-control-android/releases)
+and open it on the phone (allow installing from the browser or file manager when asked). For most phones
+choose `arm64-v8a`; `armeabi-v7a` is for old 32-bit phones, `x86_64` for emulators and Chromebooks, and
+`universal` works everywhere but is larger. Check the download against the `.sha256` file; the APKs are
+signed with the project key (`apksigner verify --print-certs <apk>`). Updates install over the previous
+version.
+
+## Repository
 
 - `core/` - `trc-core`, Rust library shared with the tray, exposed to Kotlin through UniFFI.
 - `android/` - the app (Kotlin, Jetpack Compose).
@@ -17,13 +38,15 @@ Rust core.
 Needs only Docker:
 
 ```
-docker/build.sh test     # core tests + clippy
+docker/build.sh test     # core tests + clippy + Kotlin unit tests
 docker/build.sh apk      # dist/trc-android-debug.apk
+docker/build.sh release  # dist/trc-android-*-release*.apk (unsigned without TRC_KEYSTORE_* variables)
 docker/build.sh shell    # shell inside the build container
 ```
 
 The container is `ANDROID_BUILDER` (image `trc-android-build`); volumes `trc-android_work`,
 `trc-android_cargo`, `trc-android_gradle` keep sources, crates and the Gradle cache.
+Publishing a release: [docs/release.md](docs/release.md). Bundled components: [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## License
 

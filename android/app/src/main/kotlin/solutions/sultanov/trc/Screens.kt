@@ -317,7 +317,7 @@ private fun Fact(name: String, value: String) = LRow(Modifier.fillMaxWidth(), ho
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onPair: () -> Unit, onPreview: () -> Unit, onBack: () -> Unit) {
+fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onLicenses: () -> Unit, onPair: () -> Unit, onPreview: () -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
     val lockOn by vm.lockOn.collectAsState()
     var forgetKey by remember { mutableStateOf<String?>(null) }
@@ -363,8 +363,22 @@ fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onPair: () -> Unit, on
                 }
                 item { Header(R.string.language) }
                 item { Text(stringResource(R.string.language_hint), style = MaterialTheme.typography.bodySmall) }
+                item { TextButton(onLicenses) { Text(stringResource(R.string.licenses)) } }
             }
         }
+    }
+}
+
+/** Лицензии сторонних компонентов: текст THIRD_PARTY.md из assets. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LicensesScreen(onBack: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val text = remember { ctx.assets.open("THIRD_PARTY.md").bufferedReader().use { it.readText() } }
+    Scaffold(topBar = {
+        TopAppBar(title = { Text(stringResource(R.string.licenses)) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } })
+    }) { pad ->
+        Text(text, Modifier.padding(pad).padding(16.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()), style = MaterialTheme.typography.bodySmall)
     }
 }
 
