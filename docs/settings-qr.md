@@ -1,11 +1,11 @@
 # Settings transfer by QR code: tray → phone
 
 Contract between the tray (it makes the code) and the Android app (it reads it). Both sides
-implement exactly this format. Status: agreed with the owner, not implemented yet.
+implement exactly this format. Status: agreed with the owner; the tray side is being implemented (`src/pair.rs`).
 
 ## What the owner gets
 
-In the tray's settings window: **Send to phone**. The window shows a QR code and, in large letters
+In the tray menu: **Settings ▸ Connect a phone…** (its own small window). The window shows a QR code and, in large letters
 next to it, a one-time code like `K7Q2-9MXP`. In the app: **Import from computer** → the camera
 reads the QR → the app asks for the code → it shows "5 machines, 5 host keys - import?" → done.
 
@@ -56,17 +56,18 @@ confirmed.
 The format is shared logic, so it is written once, in the tray, in a new file `src/pair.rs`
 without platform dependencies (pure functions: `seal(plain, code) -> String`,
 `open(text, code) -> Result<Vec<u8>>`, `new_code()`), with tests: round trip, wrong code, damaged
-text, old format version, code normalisation, a fixed test vector (known salt/nonce/code → known
-QR text) that the phone checks too. The Android core gets `pair.rs` through the daily sync
+text, old format version, code normalisation, a fixed test vector that the phone checks too:
+code `K7Q2-9MXP`, salt 16 × `0x11`, nonce 12 × `0x22`, plaintext
+`{"v":1,"settings":"{}","hosts":{},"from":"test","created":0}` → the QR text in the tray's test. The Android core gets `pair.rs` through the daily sync
 (`scripts/upstream-sync.sh` gains the line `src/pair.rs:core/src/pair.rs`).
 
 Crates (pure Rust, build for all tray targets and Android): `argon2`, `aes-gcm`, `miniz_oxide`
 (raw DEFLATE), `base64`, `getrandom`. QR drawing in the tray: `qrcode` crate → SVG/PNG in the
 settings page.
 
-## Tray side (settings window)
+## Tray side ("Connect a phone" window)
 
-- Button **Send to phone** in General. It builds the payload from the settings file on disk (saved
+- Tray menu item **Settings ▸ Connect a phone…** opens its own window. It builds the payload from the settings file on disk (saved
   changes only - if there are unsaved ones, ask to save first) and `known_hosts`.
 - Dialog: the QR, the code in large monospace letters, "Valid for 15 minutes", **Save to file**,
   **Close**. Closing forgets the code; the next press makes a new code and salt.
