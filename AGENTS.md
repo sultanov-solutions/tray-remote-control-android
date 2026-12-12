@@ -30,3 +30,11 @@ container). Build and test only through `docker/build.sh` (see README). Plan: `P
 **Stage 1 (code copied from the tray)**
 - Every file copied from the tray is listed in `UPSTREAM.md` with the tray commit and the changes,
   so fixes can be carried over. Update it in the same commit as the copy.
+- **Shared logic is changed in the tray only** (settings checks, the poll script and its parser,
+  name checks, ssh error texts). The workflow `upstream-sync.yml` brings every tray release into the
+  copied core files (`scripts/upstream-sync.sh`: three-way merge; parts cut from the core stay cut;
+  `kube.rs` and `ssh_text.rs` follow only the functions they contain). Do not edit those parts here:
+  a change in the core is lost or conflicts at the next sync. Phone-only code lives in its own core
+  files (`transport.rs`, `lib.rs`).
+- A red "Sync with the tray" run leaves the branch `auto/upstream`: resolve the
+  `<<<<<<< core` / `>>>>>>> tray` markers there, run the tests, fast-forward `main`.

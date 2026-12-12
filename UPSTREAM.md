@@ -2,6 +2,11 @@
 
 Tray repository: https://github.com/sultanov-solutions/tray-remote-control
 
+Synced with the tray: `30165883477e8140ba5d476edafecbcce94153f4` (v0.5.0)
+
+Shared logic is changed in the tray only; `.github/workflows/upstream-sync.yml` brings each tray
+release into these files (`scripts/upstream-sync.sh`). Phone-only code lives in other core files.
+
 | Core file | Tray file @ commit | Changes |
 |---|---|---|
 | `core/src/lang.rs` | `src/lang.rs` @ 4ac1f2e | `crate::lang` -> `$crate::lang` in `tr!` (clippy) |
