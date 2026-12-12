@@ -1,0 +1,20 @@
+# Build container for Tray Remote Control (Android). It opens no ports and is not connected to anything.
+#   docker compose up -d --build     start
+#   docker compose down              stop
+name: trc-android
+services:
+  builder:
+    build: .
+    image: trc-android-build
+    container_name: ANDROID_BUILDER
+    working_dir: /work
+    command: sleep infinity
+    restart: "no"
+    volumes:
+      - work:/work                              # sources and build output
+      - cargo:/usr/local/cargo/registry         # downloaded crates
+      - gradle:/gradle                          # Gradle distribution and dependency cache
+volumes:
+  work: {}
+  cargo: {}
+  gradle: {}

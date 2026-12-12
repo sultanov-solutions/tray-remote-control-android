@@ -1,0 +1,30 @@
+[package]
+name = "trc-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core of Tray Remote Control for Android: settings, polling, files; exposed to Kotlin through UniFFI"
+license = "MIT"
+repository = "https://github.com/sultanov-solutions/tray-remote-control-android"
+
+[lib]
+name = "trc_core"
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[dependencies]
+uniffi = "0.33"
+sys-locale = "0.3"
+
+[profile.release]
+opt-level = "z"      # размер важнее скорости
+lto = true
+codegen-units = 1
+# panic = "abort" не ставим: UniFFI превращает панику в ошибку для Kotlin, а не роняет приложение
+strip = true
