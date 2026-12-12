@@ -74,6 +74,10 @@ pub struct PollResult {
     pub load1: f64,
     pub has_load: bool,
     pub uptime_s: Option<u64>,
+    pub mem_gb: f64,
+    pub mem_free_gb: f64,
+    pub disk_gb: f64,
+    pub disk_free_gb: f64,
     pub services: Vec<NamedState>,
     pub containers: Vec<NamedState>,
 }
@@ -92,7 +96,7 @@ pub fn poll(settings_text: String, machine_id: String, key_pem: String, passphra
     let target = |m: &config::Machine| Target { host: m.host.clone(), port: m.port, user: m.user.clone() };
     let fp = |m: &config::Machine| fingerprints.get(&format!("{}:{}", m.host, m.port)).cloned();
     let jump: Option<Hop> = if m.jump.is_empty() { None } else { find(&m.jump).map(|j| (target(j), auth.clone(), fp(j))) };
-    let offline = |error: String| PollResult { online: false, error, host_name: String::new(), os: String::new(), cpus: 0, load1: 0.0, has_load: false, uptime_s: None, services: vec![], containers: vec![] };
+    let offline = |error: String| PollResult { online: false, error, host_name: String::new(), os: String::new(), cpus: 0, load1: 0.0, has_load: false, uptime_s: None, mem_gb: 0.0, mem_free_gb: 0.0, disk_gb: 0.0, disk_free_gb: 0.0, services: vec![], containers: vec![] };
     let session = match Session::connect(&target(m), &auth, fp(m).as_deref(), jump.as_ref()) {
         Ok(s) => s,
         Err(SshError::Failed { text }) => return Ok(offline(text)),
@@ -104,7 +108,7 @@ pub fn poll(settings_text: String, machine_id: String, key_pem: String, passphra
     };
     let services = m.services.iter().filter_map(|s| st.services.get(&s.id).map(|v| NamedState { name: s.label.clone(), state: format!("{:?}", v.state).to_lowercase() })).collect();
     let containers = st.containers.iter().flatten().map(|c| NamedState { name: c.name.clone(), state: c.state.clone() }).collect();
-    Ok(PollResult { online: true, error: String::new(), host_name: st.name, os: st.os, cpus: st.cpus, load1: st.load1, has_load: st.has_load, uptime_s: st.uptime_s, services, containers })
+    Ok(PollResult { online: true, error: String::new(), host_name: st.name, os: st.os, cpus: st.cpus, load1: st.load1, has_load: st.has_load, uptime_s: st.uptime_s, mem_gb: st.mem_gb, mem_free_gb: st.mem_free_gb, disk_gb: st.disk_gb, disk_free_gb: st.disk_free_gb, services, containers })
 }
 
 #[cfg(test)]

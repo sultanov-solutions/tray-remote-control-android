@@ -20,9 +20,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 #[derive(Debug, uniffi::Error)]
 pub enum SshError {
     /// Ключ хоста не известен: приложение показывает отпечаток и спрашивает, доверять ли.
-    HostKeyUnknown { host: String, fingerprint: String },
+    HostKeyUnknown { host: String, port: u16, fingerprint: String },
     /// Ключ хоста не совпал с ожидаемым; вход не выполнялся.
-    HostKeyChanged { host: String, expected: String, got: String },
+    HostKeyChanged { host: String, port: u16, expected: String, got: String },
     /// Всё остальное - готовая фраза для человека.
     Failed { text: String },
 }
@@ -30,8 +30,8 @@ pub enum SshError {
 impl std::fmt::Display for SshError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SshError::HostKeyUnknown { host, fingerprint } => write!(f, "{}", tr!("ключ хоста {host} не известен: {fingerprint}", "host key of {host} is unknown: {fingerprint}")),
-            SshError::HostKeyChanged { host, expected, got } => write!(f, "{}", tr!("ключ хоста {host} изменился: ожидали {expected}, получили {got}", "host key of {host} has changed: expected {expected}, got {got}")),
+            SshError::HostKeyUnknown { host, fingerprint, .. } => write!(f, "{}", tr!("ключ хоста {host} не известен: {fingerprint}", "host key of {host} is unknown: {fingerprint}")),
+            SshError::HostKeyChanged { host, expected, got, .. } => write!(f, "{}", tr!("ключ хоста {host} изменился: ожидали {expected}, получили {got}", "host key of {host} has changed: expected {expected}, got {got}")),
             SshError::Failed { text } => f.write_str(text),
         }
     }
@@ -108,8 +108,8 @@ where
             return None;
         }
         Some(match expected {
-            None => SshError::HostKeyUnknown { host: t.host.clone(), fingerprint: got },
-            Some(e) => SshError::HostKeyChanged { host: t.host.clone(), expected: e.clone(), got },
+            None => SshError::HostKeyUnknown { host: t.host.clone(), port: t.port, fingerprint: got },
+            Some(e) => SshError::HostKeyChanged { host: t.host.clone(), port: t.port, expected: e.clone(), got },
         })
     };
     let handler = Check { expected: expected.clone(), seen: seen.clone() };
