@@ -18,14 +18,16 @@ out "tag=$tag"
 if [ "$base" = "$target" ]; then out "changed=false"; out "conflicts=0"; exit 0; fi
 
 # файл трея -> файл ядра
-map="src/config.rs:core/src/config.rs src/poll.rs:core/src/poll.rs src/lang.rs:core/src/lang.rs src/kube.rs:core/src/kube.rs:items src/ssh.rs:core/src/ssh_text.rs:items"
+map="src/pair.rs:core/src/pair.rs src/config.rs:core/src/config.rs src/poll.rs:core/src/poll.rs src/lang.rs:core/src/lang.rs src/kube.rs:core/src/kube.rs:items src/ssh.rs:core/src/ssh_text.rs:items"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 total=0
 for pair in $map; do
   IFS=: read -r from to mode <<< "$pair"
-  git -C "$tray" show "$base:$from" > "$tmp/base"
-  git -C "$tray" show "$target:$from" > "$tmp/theirs"
+  # файла может ещё не быть в трее или в ядре (новый общий модуль) - тогда он пустой
+  git -C "$tray" show "$base:$from" > "$tmp/base" 2>/dev/null || : > "$tmp/base"
+  git -C "$tray" show "$target:$from" > "$tmp/theirs" 2>/dev/null || : > "$tmp/theirs"
   cmp -s "$tmp/base" "$tmp/theirs" && continue
+  [ -f "$to" ] || : > "$to"
   cp "$to" "$tmp/ours"
   if [ "$mode" = items ]; then
     left=$(python3 - "$tmp/base" "$tmp/theirs" "$to" <<'PY'
