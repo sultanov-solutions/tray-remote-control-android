@@ -2,7 +2,9 @@
 
 ## [Unreleased]
 
-First release (0.1.0) in preparation; the date is set when it is cut.
+## [0.1.0] - 2026-12-13
+
+First release: the phone companion of Tray Remote Control.
 
 ### Added
 
@@ -22,3 +24,5 @@ First release (0.1.0) in preparation; the date is set when it is cut.
 - Host keys are trusted only by an explicit confirmation; a changed host key is refused.
 - Optional app lock with fingerprint or screen lock (on start and after a minute away).
 - No backups of the app's data; only the INTERNET and CAMERA (QR scan, optional) permissions.
+
+[0.1.0]: https://github.com/sultanov-solutions/tray-remote-control-android/releases/tag/v0.1.0
