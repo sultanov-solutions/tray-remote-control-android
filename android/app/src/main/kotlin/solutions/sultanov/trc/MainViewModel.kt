@@ -12,10 +12,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.trc_core.ActionResult
+import uniffi.trc_core.ContainerOp
 import uniffi.trc_core.EditException
 import uniffi.trc_core.ImportedKey
 import uniffi.trc_core.KeyKind
 import uniffi.trc_core.KeySigner
+import uniffi.trc_core.MachineActions
 import uniffi.trc_core.MachineEdit
 import uniffi.trc_core.MachineInfo
 import uniffi.trc_core.MergeResult
@@ -24,6 +27,9 @@ import uniffi.trc_core.PairHost
 import uniffi.trc_core.PairPreview
 import uniffi.trc_core.PhoneKey
 import uniffi.trc_core.PollResult
+import uniffi.trc_core.commandRun
+import uniffi.trc_core.containerAction
+import uniffi.trc_core.machineActions
 import uniffi.trc_core.machineDelete
 import uniffi.trc_core.machineGet
 import uniffi.trc_core.machinePut
@@ -33,6 +39,7 @@ import uniffi.trc_core.pairOpen as corePairOpen
 import uniffi.trc_core.parseSettings
 import uniffi.trc_core.poll
 import uniffi.trc_core.publicKeyOf
+import uniffi.trc_core.serviceSet
 import java.util.Base64
 
 /** Состояние машины в списке. */
@@ -44,6 +51,9 @@ sealed interface Row {
     data class Untrusted(val key: String, val changed: Boolean) : Row
 }
 
+/** Итог действия на машине для экрана машины: фраза в снэкбар и хвост вывода (может быть пустым). */
+data class Notice(val machine: String, val text: String, val output: String)
+
 data class UiState(
     val settings: String? = null,
     val machines: List<MachineInfo> = emptyList(),
@@ -53,6 +63,9 @@ data class UiState(
     val fingerprints: Map<String, String> = emptyMap(),
     val rows: Map<String, Row> = emptyMap(),
     val prompts: List<TrustPrompt> = emptyList(),
+    /** Машина -> какое действие на ней идёт ("svc:id", "cmd:id", "ctr:имя"); пока идёт, остальные действия машины недоступны. */
+    val busy: Map<String, String> = emptyMap(),
+    val notice: Notice? = null,
 )
 
 /** Хост из QR для показа; `conflict` - уже доверенное другое значение (тогда отпечатки из QR не импортируются). */
@@ -148,9 +161,10 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun refreshAll() = _s.value.machines.forEach { poll(it.id) }
 
-    fun poll(id: String) {
+    /** `keep`: после действия экран не мигает - прежние данные остаются, пока идёт повторный опрос. */
+    fun poll(id: String, keep: Boolean = false) {
         jobs[id]?.cancel()
-        setRow(id, Row.Polling)
+        if (!keep) setRow(id, Row.Polling)
         jobs[id] = viewModelScope.launch {
             val row = withContext(Dispatchers.IO) { runPoll(id) }
             setRow(id, row)
@@ -162,22 +176,63 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun runPoll(id: String): Row {
         val st = _s.value
         if (st.keys.isEmpty()) return Row.Error(app.getString(R.string.err_no_key))
-        val keys = st.keys.map { k -> PhoneKey(k.name, if (k.hardware) KeyKind.Hardware(Base64.getDecoder().decode(k.blob)) else KeyKind.Imported) }
         return try {
-            val r = poll(st.settings ?: "", id, keys, st.keys.firstOrNull { it.id == st.defaultKey }?.name, signer, st.fingerprints)
+            val r = poll(st.settings ?: "", id, phoneKeys(st), defaultKeyName(st), signer, st.fingerprints)
             if (r.online) Row.Online(r) else Row.Error(r.error)
-        } catch (e: SshException.HostKeyUnknown) {
-            val p = TrustPrompt(e.trustKey, e.label, e.jump, e.fingerprint, null)
-            enqueue(p)
-            Row.Untrusted(p.key, false)
-        } catch (e: SshException.HostKeyChanged) {
-            val p = TrustPrompt(e.trustKey, e.label, e.jump, e.got, e.expected)
-            enqueue(p)
-            Row.Untrusted(p.key, true)
+        } catch (e: SshException) {
+            untrusted(e) ?: Row.Error(e.message ?: e.toString())
         } catch (e: Exception) {
             Row.Error(e.message ?: e.toString())
         }
     }
+
+    private fun phoneKeys(st: UiState) = st.keys.map { k -> PhoneKey(k.name, if (k.hardware) KeyKind.Hardware(Base64.getDecoder().decode(k.blob)) else KeyKind.Imported) }
+
+    private fun defaultKeyName(st: UiState) = st.keys.firstOrNull { it.id == st.defaultKey }?.name
+
+    /** Ключ хоста не принят: ставит вопрос в очередь и отдаёт строку «не доверяем»; для прочих ошибок - null. */
+    private fun untrusted(e: SshException): Row.Untrusted? {
+        val p = when (e) {
+            is SshException.HostKeyUnknown -> TrustPrompt(e.trustKey, e.label, e.jump, e.fingerprint, null)
+            is SshException.HostKeyChanged -> TrustPrompt(e.trustKey, e.label, e.jump, e.got, e.expected)
+            else -> return null
+        }
+        enqueue(p)
+        return Row.Untrusted(p.key, p.expected != null)
+    }
+
+    /** Службы и команды машины из настроек (разбирает ядро). */
+    fun actionsOf(id: String): MachineActions = machineActions(_s.value.settings ?: "", id)
+
+    fun setService(id: String, service: String, on: Boolean) = act(id, "svc:$service") { st, keys -> serviceSet(st.settings ?: "", id, service, on, keys, defaultKeyName(st), signer, st.fingerprints) }
+
+    fun runCommand(id: String, command: String) = act(id, "cmd:$command") { st, keys -> commandRun(st.settings ?: "", id, command, keys, defaultKeyName(st), signer, st.fingerprints) }
+
+    fun containerOp(id: String, name: String, op: ContainerOp) = act(id, "ctr:$name") { st, keys -> containerAction(st.settings ?: "", id, name, op, keys, defaultKeyName(st), signer, st.fingerprints) }
+
+    /** Одно действие на машину за раз: итог уходит в `notice`, потом машина опрашивается заново. */
+    private fun act(id: String, what: String, call: (UiState, List<PhoneKey>) -> ActionResult) {
+        val st = _s.value
+        if (id in st.busy) return
+        if (st.keys.isEmpty()) return _s.update { it.copy(notice = Notice(id, app.getString(R.string.err_no_key), "")) }
+        _s.update { it.copy(busy = it.busy + (id to what)) }
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                try {
+                    call(st, phoneKeys(st))
+                } catch (e: SshException) {
+                    val text = if (untrusted(e) != null) app.getString(R.string.err_not_trusted) else e.message ?: e.toString()
+                    ActionResult(false, -1, "", text)
+                } catch (e: Exception) {
+                    ActionResult(false, -1, "", e.message ?: e.toString())
+                }
+            }
+            _s.update { it.copy(busy = it.busy - id, notice = Notice(id, r.text, r.output)) }
+            poll(id, keep = true)
+        }
+    }
+
+    fun clearNotice() = _s.update { it.copy(notice = null) }
 
     private fun enqueue(p: TrustPrompt) = _s.update { it.copy(prompts = it.prompts.plusPrompt(p)) }
 

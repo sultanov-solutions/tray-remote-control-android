@@ -52,6 +52,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.font.FontFamily
+import kotlinx.coroutines.launch
+import uniffi.trc_core.ContainerOp
+import uniffi.trc_core.MachineActions
 import uniffi.trc_core.PollResult
 
 private val Green = Color(0xFF2E9E4F)
@@ -144,22 +158,58 @@ private fun MachineRow(label: String, row: Row, onLong: () -> Unit, onClick: () 
     }
 }
 
+/** Вопрос перед действием: заголовок, текст, подпись кнопки; `danger` красит кнопку. */
+private class Ask(val title: String, val text: String, val button: String, val danger: Boolean = false, val onOk: () -> Unit)
+
+/** Что экран умеет делать на машине; всё идёт через `MainViewModel`, пока на машине занято другое - кнопки отключены. */
+private class Acts(val busy: String?, val ask: (Ask) -> Unit, val service: (String, Boolean) -> Unit, val command: (String) -> Unit, val container: (String, ContainerOp) -> Unit)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MachineScreen(vm: MainViewModel, id: String, onEdit: () -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
     val label = s.machines.firstOrNull { it.id == id }?.label ?: id
     val row = s.rows[id] ?: Row.Polling
-    Scaffold(topBar = {
+    val snack = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var ask by remember { mutableStateOf<Ask?>(null) }
+    var output by remember { mutableStateOf<Notice?>(null) }
+    val outputLabel = stringResource(R.string.output)
+    // снэкбар живёт в своей корутине: сброс `notice` не должен его гасить
+    LaunchedEffect(s.notice) {
+        val n = s.notice?.takeIf { it.machine == id } ?: return@LaunchedEffect
+        vm.clearNotice()
+        scope.launch { if (snack.showSnackbar(n.text, outputLabel.takeIf { n.output.isNotBlank() }, duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) output = n }
+    }
+    ask?.let { a ->
+        AlertDialog(
+            onDismissRequest = { ask = null },
+            title = { Text(a.title) },
+            text = { Text(a.text) },
+            confirmButton = { TextButton({ ask = null; a.onOk() }) { Text(a.button, color = if (a.danger) MaterialTheme.colorScheme.error else Color.Unspecified) } },
+            dismissButton = { TextButton({ ask = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+    output?.let { n ->
+        AlertDialog(
+            onDismissRequest = { output = null },
+            title = { Text(outputLabel) },
+            text = { Text(n.output, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, modifier = Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton({ output = null }) { Text(stringResource(R.string.close)) } },
+        )
+    }
+    Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = {
         TopAppBar(title = { Text(label) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } }, actions = {
             IconButton(onEdit) { Icon(Icons.Default.Settings, stringResource(R.string.machine_settings)) }
         })
     }) { pad ->
         val err = rowError(row)
+        val machineActions = remember(s.settings, id) { vm.actionsOf(id) }
+        val acts = Acts(s.busy[id], { ask = it }, { svc, on -> vm.setService(id, svc, on) }, { vm.runCommand(id, it) }, { name, op -> vm.containerOp(id, name, op) })
         PullToRefreshBox(row is Row.Polling, { vm.poll(id) }, Modifier.padding(pad).fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (err != null) item { Text(err, color = MaterialTheme.colorScheme.error) }
-                if (row is Row.Online) details(row.r)
+                if (row is Row.Online) details(row.r, machineActions, label, acts)
             }
         }
     }
@@ -170,7 +220,7 @@ private fun fmtUptime(sec: ULong): String {
     return if (d > 0UL) "${d}d ${h}h" else if (h > 0UL) "${h}h ${m}m" else "${m}m"
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.details(r: PollResult) {
+private fun androidx.compose.foundation.lazy.LazyListScope.details(r: PollResult, a: MachineActions, machine: String, acts: Acts) {
     item { Header(R.string.sec_system) }
     item { Fact(R.string.f_host, r.hostName) }
     item { Fact(R.string.f_os, r.os) }
@@ -181,12 +231,61 @@ private fun androidx.compose.foundation.lazy.LazyListScope.details(r: PollResult
     if (r.diskGb > 0) item { Fact(R.string.f_disk, "%.1f / %.1f GB".format(r.diskGb - r.diskFreeGb, r.diskGb)) }
     if (r.services.isNotEmpty()) {
         item { Header(R.string.sec_services) }
-        items(r.services) { Fact(it.name, svcState(it.state)) }
+        items(r.services) { svc ->
+            val on = svc.state != "off"
+            val iface = a.services.firstOrNull { it.id == svc.id }?.iface.orEmpty()
+            val lockout = iface.isNotEmpty() && iface == r.viaIface
+            val title = stringResource(R.string.svc_off_title, svc.name)
+            val text = if (lockout) stringResource(R.string.svc_off_lockout_text, machine, iface) else stringResource(R.string.svc_off_text)
+            val off = stringResource(R.string.turn_off)
+            ActionRow(svc.name, svcState(svc.state), acts.busy == "svc:${svc.id}") {
+                Switch(on, { want ->
+                    // подтверждение только при выключении, как в трее
+                    if (want) acts.service(svc.id, true) else acts.ask(Ask(title, text, off, lockout) { acts.service(svc.id, false) })
+                }, enabled = acts.busy == null)
+            }
+        }
+    }
+    if (a.commands.isNotEmpty()) {
+        item { Header(R.string.sec_commands) }
+        items(a.commands) { c ->
+            val title = stringResource(R.string.run_title, c.label)
+            val text = stringResource(R.string.run_text, machine, c.run)
+            val run = stringResource(R.string.run)
+            ActionRow(c.label, if (c.terminal) stringResource(R.string.needs_terminal) else c.run, acts.busy == "cmd:${c.id}") {
+                Button({ acts.ask(Ask(title, text, run) { acts.command(c.id) }) }, enabled = acts.busy == null && !c.terminal) { Text(run) }
+            }
+        }
     }
     if (r.containers.isNotEmpty()) {
         item { Header(R.string.sec_containers) }
-        items(r.containers) { Fact(it.name, it.state) }
+        items(r.containers) { c ->
+            var menu by remember { mutableStateOf(false) }
+            val stopText = stringResource(R.string.ctr_stop_text, c.name, machine)
+            val restartText = stringResource(R.string.ctr_restart_text, c.name, machine)
+            val (start, stop, restart) = Triple(stringResource(R.string.ctr_start), stringResource(R.string.ctr_stop), stringResource(R.string.ctr_restart))
+            val free = acts.busy == null
+            ActionRow(c.name, c.state, acts.busy == "ctr:${c.id}") {
+                IconButton({ menu = true }, enabled = free) { Icon(Icons.Default.MoreVert, stringResource(R.string.ctr_actions)) }
+                DropdownMenu(menu, { menu = false }) {
+                    // доступность пунктов как в трее
+                    DropdownMenuItem({ Text(start) }, { menu = false; acts.container(c.id, ContainerOp.START) }, enabled = c.state != "running")
+                    DropdownMenuItem({ Text(stop) }, { menu = false; acts.ask(Ask(stop, stopText, stop) { acts.container(c.id, ContainerOp.STOP) }) }, enabled = c.state != "exited" && c.state != "created")
+                    DropdownMenuItem({ Text(restart) }, { menu = false; acts.ask(Ask(restart, restartText, restart) { acts.container(c.id, ContainerOp.RESTART) }) }, enabled = c.state == "running")
+                }
+            }
+        }
     }
+}
+
+/** Строка действия: название и пояснение слева, справа элемент управления или кружок, пока действие идёт. */
+@Composable
+private fun ActionRow(name: String, note: String, working: Boolean, control: @Composable () -> Unit) = LRow(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.weight(1f)) {
+        Text(name)
+        Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (working) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) else control()
 }
 
 @Composable

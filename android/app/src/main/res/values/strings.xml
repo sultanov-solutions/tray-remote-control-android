@@ -124,4 +124,20 @@
     <string name="import_deleted">Deleted on this phone earlier</string>
     <string name="import_deleted_hint">Tick a machine to bring it back.</string>
     <string name="pair_hosts_note">Host keys are trusted without asking, only for the machines added now. Check them below.</string>
+    <string name="sec_commands">Commands</string>
+    <string name="run">Run</string>
+    <string name="run_title">Run %1$s?</string>
+    <string name="run_text">On %1$s:\n\n%2$s</string>
+    <string name="needs_terminal">Needs a terminal - coming with the terminal step</string>
+    <string name="svc_off_title">Turn off %1$s?</string>
+    <string name="svc_off_text">Connections and tunnels that go through this service will drop. You can turn it back on from here.</string>
+    <string name="svc_off_lockout_text">The phone reaches %1$s through the network of this very service (%2$s). After it is turned off the connection will be lost, and you will NOT be able to turn it back on from here - only from the machine\'s console or via another address.\n\nReally turn it off?</string>
+    <string name="turn_off">Turn off</string>
+    <string name="ctr_start">Start</string>
+    <string name="ctr_stop">Stop</string>
+    <string name="ctr_restart">Restart</string>
+    <string name="ctr_stop_text">Stop container %1$s on %2$s?\n\nEverything running in it will become unavailable.</string>
+    <string name="ctr_restart_text">Restart container %1$s on %2$s?\n\nIt will be unavailable for a few seconds.</string>
+    <string name="output">Output</string>
+    <string name="ctr_actions">Container actions</string>
 </resources>

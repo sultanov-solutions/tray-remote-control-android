@@ -25,5 +25,14 @@
   "phone.killed_by_signal": "команда прервана сигналом",
   "phone.closed_no_exit": "соединение закрыто, код выхода не получен",
   "phone.bad_poll_script": "недопустимый сценарий опроса",
-  "phone.answer_not_understood": "машина ответила непонятно"
+  "phone.answer_not_understood": "машина ответила непонятно",
+  "phone.sudo_needs_password": "sudo на этой машине просит пароль, а телефон его ввести не может. Разрешите эту команду без пароля (sudoers NOPASSWD) или выполните её в терминале",
+  "phone.needs_terminal": "этой команде нужен терминал - заработает на шаге с терминалом",
+  "phone.no_service": "в настройках машины нет службы {id}",
+  "phone.no_command": "в настройках машины нет команды {id}",
+  "phone.bad_script": "команду нельзя выполнить в фоне: в ней есть кавычки или особые знаки",
+  "phone.docker_off": "Docker для этой машины в настройках не включён",
+  "phone.bad_container": "недопустимое имя контейнера",
+  "phone.container_unknown": "контейнера {name} нет в текущем списке машины",
+  "phone.command_done": "{label}: готово"
 }

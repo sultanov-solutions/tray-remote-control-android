@@ -186,6 +186,88 @@ fn ssh_transport_end_to_end() {
     assert!(!r.online && r.error.contains("no key"), "{}", r.error);
 }
 
+/// Действия на машине: службы со своими командами, команды в фоне, отказы. Настоящих служб и контейнеров нет:
+/// включение - это `touch` / `rm` файла во временной папке.
+#[test]
+#[ignore = "needs sshd and ssh-keygen (build container); run: docker/build.sh test"]
+fn actions_on_machine() {
+    use trc_core::actions::{command_run, container_action, machine_actions, service_set, ContainerOp};
+    trc_core::lang::pin("en");
+    let dir = std::env::temp_dir().join(format!("trc-ssh-actions-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = scopeguard(dir.clone());
+    let client = dir.join("client");
+    keygen(&client);
+    let authorized = dir.join("authorized_keys");
+    std::fs::copy(dir.join("client.pub"), &authorized).unwrap();
+    let (s1, port, host) = start_sshd(&dir, "a", &authorized);
+    let _guard = Sshd(vec![s1]);
+    let fp = fingerprint_of(&host.with_extension("pub"));
+    let me = user();
+    let flag = dir.join("flag");
+    let (flag_s, work) = (flag.display(), dir.display());
+    let settings = format!(
+        r#"{{ "machines": {{ "dev": {{ "host": "127.0.0.1", "port": {port}, "user": "{me}", "docker": true,
+            "services": {{ "demo": {{ "label": "Demo", "iface": "lo", "toggle": {{ "on": "touch {flag_s}", "off": "rm {flag_s}" }} }},
+                           "broken": {{ "label": "Broken", "iface": "lo", "toggle": {{ "on": "exit 7", "off": "exit 7" }} }} }},
+            "commands": {{ "hello": {{ "label": "Hello", "run": "echo out; echo err >&2; exit 3" }},
+                           "mk": "touch {work}/made", "edit": "sudo vi /etc/hosts" }} }} }} }}"#
+    );
+    let key = std::fs::read_to_string(&client).unwrap();
+    let keys = || vec![PhoneKey { name: "imported".into(), kind: KeyKind::Imported }];
+    let fps = || std::collections::HashMap::from([(format!("127.0.0.1:{port}"), fp.clone())]);
+    let signer = || Arc::new(NoSigner(key.clone()));
+    let exists = |p: &Path| p.exists();
+
+    // список для экрана: терминальная команда помечена
+    let a = machine_actions(settings.clone(), "dev".into());
+    assert_eq!(a.services.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["demo", "broken"]);
+    assert_eq!(a.commands.iter().map(|c| (c.id.as_str(), c.terminal)).collect::<Vec<_>>(), [("hello", false), ("mk", false), ("edit", true)]);
+
+    // служба: включить, выключить, сбой с кодом
+    let set = |id: &str, on: bool| service_set(settings.clone(), "dev".into(), id.into(), on, keys(), Some("imported".into()), signer(), fps()).unwrap();
+    let r = set("demo", true);
+    assert!(r.ok && r.text == "Demo: on" && exists(&flag), "{}", r.text);
+    let r = set("demo", false);
+    assert!(r.ok && r.text == "Demo: off" && !exists(&flag), "{}", r.text);
+    let r = set("demo", false); // rm несуществующего файла
+    assert!(!r.ok && r.code == 1, "{}", r.text);
+    let r = set("broken", true);
+    assert!(!r.ok && r.code == 7 && r.text.contains("code 7"), "{}", r.text);
+    let r = set("nope", true);
+    assert!(!r.ok && r.text.contains("no service nope"), "{}", r.text);
+
+    // команда в фоне: вывод и код завершения; терминальная не запускается
+    let run = |id: &str| command_run(settings.clone(), "dev".into(), id.into(), keys(), Some("imported".into()), signer(), fps()).unwrap();
+    let r = run("hello");
+    assert!(!r.ok && r.code == 3 && r.output == "out\nerr" && r.text.contains("code 3"), "{r:?}");
+    let r = run("mk");
+    assert!(r.ok && exists(&dir.join("made")), "{}", r.text);
+    let r = run("edit");
+    assert!(!r.ok && r.text.contains("needs a terminal"), "{}", r.text);
+    assert!(!run("nope").ok);
+
+    // контейнер: плохое имя и чужое имя отказ до команды; без docker в контейнере сборки - отказ по списку
+    let act = |name: &str, op| container_action(settings.clone(), "dev".into(), name.into(), op, keys(), Some("imported".into()), signer(), fps()).unwrap();
+    for bad in ["a b", "x;rm -rf /", "$(id)", "-rf", ""] {
+        let r = act(bad, ContainerOp::Stop);
+        assert!(!r.ok && r.text.contains("invalid container name"), "{bad}: {}", r.text);
+    }
+    if Command::new("docker").arg("version").output().map(|o| o.status.success()).unwrap_or(false) {
+        // docker есть: положительный случай на чужой машине не проверяем, только что неизвестное имя отвергается
+        let r = act("trc-no-such-container", ContainerOp::Restart);
+        assert!(!r.ok && r.text.contains("not in the machine"), "{}", r.text);
+    } else {
+        let r = act("web", ContainerOp::Restart);
+        assert!(!r.ok && r.code == -1, "{}", r.text);
+    }
+    // ключ хоста не обходится и для действий
+    let r = service_set(settings.clone(), "dev".into(), "demo".into(), true, keys(), Some("imported".into()), signer(), Default::default());
+    assert!(matches!(r, Err(SshError::HostKeyUnknown { .. })));
+    assert!(!exists(&flag));
+}
+
 /// Поставщик без аппаратных ключей: подписывать не должен, импортированный ключ отдаёт из PEM.
 struct NoSigner(String);
 impl KeySigner for NoSigner {

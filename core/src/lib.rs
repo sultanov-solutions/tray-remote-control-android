@@ -3,6 +3,7 @@
 
 #[macro_use]
 pub mod lang;
+pub mod actions;
 pub mod config;
 pub mod keys;
 pub mod import;
@@ -57,6 +58,8 @@ pub fn set_language(code: String) {
 /// Служба или контейнер на экране машины; `state`: у службы "on" / "starting" / "off", у контейнера - как у docker.
 #[derive(uniffi::Record)]
 pub struct NamedState {
+    /// У службы - её id из настроек, у контейнера - имя (для действий).
+    pub id: String,
     pub name: String,
     pub state: String,
 }
@@ -78,6 +81,8 @@ pub struct PollResult {
     pub disk_free_gb: f64,
     pub services: Vec<NamedState>,
     pub containers: Vec<NamedState>,
+    /// Интерфейс, по которому телефон дошёл до машины (как у трея): выключение его службы оборвёт связь.
+    pub via_iface: String,
 }
 
 /// Ключ телефона для входа. Закрытая часть аппаратного ключа ядру недоступна: оно знает только открытую.
@@ -139,7 +144,7 @@ pub fn public_key_of(pem: String, passphrase: Option<String>) -> Result<PublicKe
 
 /// Машина «недоступна» с причиной.
 fn offline(error: String) -> PollResult {
-    PollResult { online: false, error, host_name: String::new(), os: String::new(), cpus: 0, load1: 0.0, has_load: false, uptime_s: None, mem_gb: 0.0, mem_free_gb: 0.0, disk_gb: 0.0, disk_free_gb: 0.0, services: vec![], containers: vec![] }
+    PollResult { online: false, error, host_name: String::new(), os: String::new(), cpus: 0, load1: 0.0, has_load: false, uptime_s: None, mem_gb: 0.0, mem_free_gb: 0.0, disk_gb: 0.0, disk_free_gb: 0.0, services: vec![], containers: vec![], via_iface: String::new() }
 }
 
 /// Опрашивает машину `machine_id` из настроек. `fingerprints`: отпечатки ключей хостов по ключу
@@ -150,14 +155,35 @@ fn offline(error: String) -> PollResult {
 /// Неизвестный или изменившийся ключ хоста - ошибка (вход не выполняется); прочие сбои - `online = false`.
 #[uniffi::export]
 pub fn poll(settings_text: String, machine_id: String, keys: Vec<PhoneKey>, default_key: Option<String>, signer: std::sync::Arc<dyn KeySigner>, fingerprints: std::collections::HashMap<String, String>) -> Result<PollResult, transport::SshError> {
+    let cfg = phone_config(&settings_text);
+    let m = machine(&cfg, &machine_id)?;
+    let session = match open(&cfg, &settings_text, m, &keys, default_key.as_deref(), &signer, &fingerprints)? {
+        Ok(s) => s,
+        Err(text) => return Ok(offline(text)),
+    };
+    let st = match transport::poll_machine(&session, m) {
+        Ok(st) => st,
+        Err(e) => return Ok(offline(e)),
+    };
+    let services = m.services.iter().filter_map(|s| st.services.get(&s.id).map(|v| NamedState { id: s.id.clone(), name: s.label.clone(), state: format!("{:?}", v.state).to_lowercase() })).collect();
+    let containers = st.containers.iter().flatten().map(|c| NamedState { id: c.name.clone(), name: c.name.clone(), state: c.state.clone() }).collect();
+    Ok(PollResult { online: true, error: String::new(), host_name: st.name, os: st.os, cpus: st.cpus, load1: st.load1, has_load: st.has_load, uptime_s: st.uptime_s, mem_gb: st.mem_gb, mem_free_gb: st.mem_free_gb, disk_gb: st.disk_gb, disk_free_gb: st.disk_free_gb, services, containers, via_iface: st.via_iface })
+}
+
+/// Машина из настроек по id (без `local`: на телефоне такой нет).
+pub(crate) fn machine<'a>(cfg: &'a config::Config, id: &str) -> Result<&'a config::Machine, transport::SshError> {
+    cfg.machines.iter().find(|m| m.id == id && !m.local).ok_or_else(|| transport::SshError::Failed { text: crate::ptr!("phone.no_machine", machine_id = id) })
+}
+
+/// Вход на машину `m`: общий путь опроса и действий, проверка ключа хоста не обходится нигде.
+/// Внешняя ошибка - ключ хоста и прочее, что разбирает приложение; внутренняя - готовая причина «недоступна».
+pub(crate) fn open(cfg: &config::Config, settings_text: &str, m: &config::Machine, keys: &[PhoneKey], default_key: Option<&str>, signer: &std::sync::Arc<dyn KeySigner>, fingerprints: &std::collections::HashMap<String, String>) -> Result<Result<transport::Session, String>, transport::SshError> {
     use transport::{Auth, Hop, Session, SshError, Target};
     use zeroize::Zeroizing;
-    let cfg = phone_config(&settings_text);
-    let find = |id: &str| cfg.machines.iter().find(|m| m.id == id && !m.local);
-    let m = find(&machine_id).ok_or_else(|| SshError::Failed { text: crate::ptr!("phone.no_machine", machine_id = machine_id) })?;
+    let find = |id: &str| cfg.machines.iter().find(|x| x.id == id && !x.local);
     let auth_for = |id: &str| -> Result<Option<Auth>, SshError> {
-        let wanted = keys::tray_key_name(&settings_text, id);
-        let Some(k) = keys::pick(&keys, |k| &k.name, wanted.as_deref(), default_key.as_deref()) else { return Ok(None) };
+        let wanted = keys::tray_key_name(settings_text, id);
+        let Some(k) = keys::pick(keys, |k| &k.name, wanted.as_deref(), default_key) else { return Ok(None) };
         Ok(Some(match &k.kind {
             KeyKind::Imported => {
                 let ik = signer.load(k.name.clone())?;
@@ -173,37 +199,44 @@ pub fn poll(settings_text: String, machine_id: String, keys: Vec<PhoneKey>, defa
     let no_key = || crate::ptr!("phone.no_key");
     // машины входа нет в настройках (или это local): не подключаемся напрямую втихую
     let jm = match find(&m.jump) {
-        _ if m.jump.is_empty() => match keys::raw_jump(&settings_text, &machine_id) {
+        _ if m.jump.is_empty() => match keys::raw_jump(settings_text, &m.id) {
             // `config` стёр непригодную машину входа
-            Some(raw) => return Ok(offline(crate::ptr!("phone.jump_not_found", jump = raw))),
+            Some(raw) => return Ok(Err(crate::ptr!("phone.jump_not_found", jump = raw))),
             None => None,
         },
         Some(j) => Some(j),
-        None => return Ok(offline(crate::ptr!("phone.jump_not_found", jump = m.jump))),
+        None => return Ok(Err(crate::ptr!("phone.jump_not_found", jump = m.jump))),
     };
     let tm = target(m);
     let jt = jm.map(target);
     let fp = |t: &Target, via: Option<&Target>| fingerprints.get(&transport::trust_key(t, via)).cloned();
-    let Some(auth) = auth_for(&machine_id)? else { return Ok(offline(no_key())) };
+    let Some(auth) = auth_for(&m.id)? else { return Ok(Err(no_key())) };
     let jump: Option<Hop> = match (jm, &jt) {
         (Some(j), Some(jt)) => match auth_for(&j.id)? {
             Some(a) => Some((jt.clone(), a, fp(jt, None))),
-            None => return Ok(offline(no_key())),
+            None => return Ok(Err(no_key())),
         },
         _ => None,
     };
-    let session = match Session::connect(&tm, &auth, fp(&tm, jt.as_ref()).as_deref(), jump.as_ref()) {
-        Ok(s) => s,
-        Err(SshError::Failed { text }) => return Ok(offline(text)),
-        Err(e) => return Err(e),
-    };
-    let st = match transport::poll_machine(&session, m) {
-        Ok(st) => st,
-        Err(e) => return Ok(offline(e)),
-    };
-    let services = m.services.iter().filter_map(|s| st.services.get(&s.id).map(|v| NamedState { name: s.label.clone(), state: format!("{:?}", v.state).to_lowercase() })).collect();
-    let containers = st.containers.iter().flatten().map(|c| NamedState { name: c.name.clone(), state: c.state.clone() }).collect();
-    Ok(PollResult { online: true, error: String::new(), host_name: st.name, os: st.os, cpus: st.cpus, load1: st.load1, has_load: st.has_load, uptime_s: st.uptime_s, mem_gb: st.mem_gb, mem_free_gb: st.mem_free_gb, disk_gb: st.disk_gb, disk_free_gb: st.disk_free_gb, services, containers })
+    match Session::connect(&tm, &auth, fp(&tm, jt.as_ref()).as_deref(), jump.as_ref()) {
+        Ok(s) => Ok(Ok(s)),
+        Err(SshError::Failed { text }) => Ok(Err(text)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Настройки глазами телефона: кластеров в приложении нет, поэтому раздел `clusters` не разбирается
+/// и замечания к нему (например, «via: такой машины нет») не показываются.
+pub(crate) fn phone_config(text: &str) -> config::Config {
+    let plain = config::strip_comments(text.trim_start_matches('\u{feff}'));
+    match serde_json::from_str::<serde_json::Value>(&plain) {
+        Ok(serde_json::Value::Object(mut m)) => {
+            m.remove("clusters");
+            config::Config::from_text(&serde_json::Value::Object(m).to_string())
+        }
+        // разобрать не вышло - пусть замечание о разметке даст сам разбор
+        _ => config::Config::from_text(text),
+    }
 }
 
 #[cfg(test)]
@@ -257,19 +290,5 @@ mod api_tests {
     #[test]
     fn version_is_crate_version() {
         assert_eq!(super::version(), env!("CARGO_PKG_VERSION"));
-    }
-}
-
-/// Настройки глазами телефона: кластеров в приложении нет, поэтому раздел `clusters` не разбирается
-/// и замечания к нему (например, «via: такой машины нет») не показываются.
-pub(crate) fn phone_config(text: &str) -> config::Config {
-    let plain = config::strip_comments(text.trim_start_matches('\u{feff}'));
-    match serde_json::from_str::<serde_json::Value>(&plain) {
-        Ok(serde_json::Value::Object(mut m)) => {
-            m.remove("clusters");
-            config::Config::from_text(&serde_json::Value::Object(m).to_string())
-        }
-        // разобрать не вышло - пусть замечание о разметке даст сам разбор
-        _ => config::Config::from_text(text),
     }
 }

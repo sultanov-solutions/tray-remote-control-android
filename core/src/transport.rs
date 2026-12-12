@@ -334,3 +334,12 @@ pub fn poll_machine(s: &Session, m: &Machine) -> Result<poll::Status, String> {
         if out.err.is_empty() { crate::phone_lang::t("phone.answer_not_understood").into() } else { crate::ssh_text::explain(&out.err) }
     })
 }
+
+/// Сценарий действия на машине в фоне, как `run_action` трея: `sh -c 'export LC_ALL=C; ...'` без терминала.
+/// Сценарий уходит в одинарных кавычках, поэтому кавычек в нём быть не должно (как в `ssh::script_args` трея).
+pub fn run_script(s: &Session, script: &str, timeout: Duration, cap: usize) -> Result<Output, String> {
+    if script.chars().any(|c| "\"'%`\r\n".contains(c)) {
+        return Err(crate::phone_lang::t("phone.bad_script").into());
+    }
+    Ok(s.exec(&format!("sh -c 'export LC_ALL=C; {script}'"), None, timeout, cap))
+}

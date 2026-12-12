@@ -25,5 +25,14 @@
   "phone.killed_by_signal": "the command was killed by a signal",
   "phone.closed_no_exit": "the connection closed without an exit status",
   "phone.bad_poll_script": "invalid poll script",
-  "phone.answer_not_understood": "the machine's answer was not understood"
+  "phone.answer_not_understood": "the machine's answer was not understood",
+  "phone.sudo_needs_password": "sudo asks for a password on this machine, and the phone cannot enter it. Allow this command without a password (sudoers NOPASSWD), or run it in a terminal",
+  "phone.needs_terminal": "this command needs a terminal - it will work with the terminal step",
+  "phone.no_service": "the machine has no service {id} in the settings",
+  "phone.no_command": "the machine has no command {id} in the settings",
+  "phone.bad_script": "the command cannot be run in the background: it contains quotes or special characters",
+  "phone.docker_off": "Docker is not enabled for this machine in the settings",
+  "phone.bad_container": "invalid container name",
+  "phone.container_unknown": "container {name} is not in the machine's current list",
+  "phone.command_done": "{label}: done"
 }
