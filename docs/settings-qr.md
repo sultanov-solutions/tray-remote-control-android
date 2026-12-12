@@ -69,7 +69,9 @@ without platform dependencies (pure functions: `seal(plain, code) -> String`,
 text, old format version, code normalisation, a fixed test vector that the phone checks too:
 code `K7Q2-9MXP`, salt 16 × `0x11`, nonce 12 × `0x22`, plaintext
 `{"v":1,"settings":"{}","hosts":{},"from":"test","created":0}` → the QR text in the tray's test
-(changed with the authenticated header; the tray sends the new value). The Android core gets `pair.rs` through the daily sync
+with the authenticated header gives
+`TRC1:AREREREREREREREREREREREiIiIiIiIiIiIiIiL0foQDVXSx5kma3o9Oi_n1r5nmt9gMy6dSTwjtbDSCKAB93rbn9t14YcXktzKUnj4r8EFRJOnAqF4Go4x4vXQ31jgG_YPFWKHKjVXxJZTGFTo`.
+Test `open()` on it, not `seal()` output: compressed bytes depend on the `miniz_oxide` version. The Android core gets `pair.rs` through the daily sync
 (`scripts/upstream-sync.sh` gains the line `src/pair.rs:core/src/pair.rs`).
 
 Crates (pure Rust, build for all tray targets and Android): `argon2`, `aes-gcm`, `miniz_oxide`
