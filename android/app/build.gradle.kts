@@ -46,7 +46,8 @@ android {
     // по APK на ABI и универсальный; только для релизных задач, чтобы отладочный app-debug.apk остался одним файлом
     splits {
         abi {
-            isEnable = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
+            // -PtrcSplit: отладочная сборка тоже по процессорам (APK для телефона меньше в разы)
+            isEnable = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) } || project.hasProperty("trcSplit")
             reset()
             include(*abiCodes.keys.toTypedArray())
             isUniversalApk = true

@@ -21,10 +21,12 @@ case "$WHAT" in
         $IN 'cd /work/src/core && cargo test --locked --color never -- --include-ignored && cargo clippy --locked --all-targets --features cli --color never -- -D warnings &&
         cd /work/src/android && ./gradlew --no-daemon --console=plain testDebugUnitTest' ;;
     apk)
-        $IN 'cd /work/src/android && ./gradlew --no-daemon --console=plain assembleDebug'
+        # отладочная сборка по процессорам: для телефона - arm64-v8a, все архитектуры - universal
+        $IN 'cd /work/src/android && ./gradlew --no-daemon --console=plain assembleDebug -PtrcSplit'
         mkdir -p dist
-        docker exec ANDROID_BUILDER cat /work/src/android/app/build/outputs/apk/debug/app-debug.apk > dist/trc-android-debug.apk
-        ls -l dist/trc-android-debug.apk ;;
+        docker exec ANDROID_BUILDER cat /work/src/android/app/build/outputs/apk/debug/app-universal-debug.apk > dist/trc-android-debug.apk
+        docker exec ANDROID_BUILDER cat /work/src/android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk > dist/trc-android-debug-arm64.apk
+        ls -l dist/trc-android-debug*.apk ;;
     release)
         # ключ - из окружения хоста: файл ключа копируется в контейнер на время сборки и удаляется
         ENVS=""; KS=""
