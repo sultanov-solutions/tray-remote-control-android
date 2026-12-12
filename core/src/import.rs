@@ -81,7 +81,7 @@ fn preview(plain: &[u8], now: i64) -> Result<PairPreview, PairError> {
         return Err(failed(crate::ptr!("phone.qr_too_old")));
     }
     let settings = v.get("settings").and_then(Value::as_str).ok_or_else(|| failed(crate::ptr!("phone.qr_damaged")))?.to_string();
-    let cfg = config::Config::from_text(&settings);
+    let cfg = crate::phone_config(&settings);
     let mut dropped = 0u32;
     let mut hosts = Vec::new();
     for (id, list) in v.get("hosts").and_then(Value::as_object).into_iter().flatten() {

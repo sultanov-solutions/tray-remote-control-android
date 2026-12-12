@@ -41,7 +41,7 @@ pub struct SettingsSummary {
 /// Разбирает текст `tray-remote-control.json`. Никогда не падает: ошибки уходят в `problems`.
 #[uniffi::export]
 pub fn parse_settings(text: String) -> SettingsSummary {
-    let c = config::Config::from_text(&text);
+    let c = phone_config(&text);
     SettingsSummary {
         machines: c.machines.into_iter().map(|m| MachineInfo { id: m.id, label: m.label, local: m.local }).collect(),
         problems: c.problems,
@@ -152,7 +152,7 @@ fn offline(error: String) -> PollResult {
 pub fn poll(settings_text: String, machine_id: String, keys: Vec<PhoneKey>, default_key: Option<String>, signer: std::sync::Arc<dyn KeySigner>, fingerprints: std::collections::HashMap<String, String>) -> Result<PollResult, transport::SshError> {
     use transport::{Auth, Hop, Session, SshError, Target};
     use zeroize::Zeroizing;
-    let cfg = config::Config::from_text(&settings_text);
+    let cfg = phone_config(&settings_text);
     let find = |id: &str| cfg.machines.iter().find(|m| m.id == id && !m.local);
     let m = find(&machine_id).ok_or_else(|| SshError::Failed { text: crate::ptr!("phone.no_machine", machine_id = machine_id) })?;
     let auth_for = |id: &str| -> Result<Option<Auth>, SshError> {
@@ -218,6 +218,12 @@ mod api_tests {
         assert!(s.problems.is_empty());
         assert_eq!(s.machines.iter().filter(|m| !m.local).map(|m| m.id.as_str()).collect::<Vec<_>>(), ["dev"]);
         assert!(super::parse_settings("{".into()).machines.is_empty());
+        // кластеры телефону не нужны: замечаний к ним нет, даже если via указывает в никуда
+        let c = super::parse_settings(r#"{
+            // комментарий
+            "machines": { "dev": { "host": "10.0.0.1", "user": "u" } },
+            "clusters": { "staging": { "kubeconfig": "", "via": "nowhere" } } }"#.into());
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
     }
 
     struct NoKeys;
@@ -251,5 +257,19 @@ mod api_tests {
     #[test]
     fn version_is_crate_version() {
         assert_eq!(super::version(), env!("CARGO_PKG_VERSION"));
+    }
+}
+
+/// Настройки глазами телефона: кластеров в приложении нет, поэтому раздел `clusters` не разбирается
+/// и замечания к нему (например, «via: такой машины нет») не показываются.
+pub(crate) fn phone_config(text: &str) -> config::Config {
+    let plain = config::strip_comments(text.trim_start_matches('\u{feff}'));
+    match serde_json::from_str::<serde_json::Value>(&plain) {
+        Ok(serde_json::Value::Object(mut m)) => {
+            m.remove("clusters");
+            config::Config::from_text(&serde_json::Value::Object(m).to_string())
+        }
+        // разобрать не вышло - пусть замечание о разметке даст сам разбор
+        _ => config::Config::from_text(text),
     }
 }
