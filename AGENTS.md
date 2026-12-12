@@ -36,5 +36,5 @@ container). Build and test only through `docker/build.sh` (see README). Plan: `P
   `kube.rs` and `ssh_text.rs` follow only the functions they contain). Do not edit those parts here:
   a change in the core is lost or conflicts at the next sync. Phone-only code lives in its own core
   files (`transport.rs`, `lib.rs`).
-- A red "Sync with the tray" run leaves the branch `auto/upstream`: resolve the
-  `<<<<<<< core` / `>>>>>>> tray` markers there, run the tests, fast-forward `main`.
+- A conflict or a red CI in "Sync with the tray" leaves the branch `auto/upstream` with a pull
+  request: resolve the `<<<<<<< core` / `>>>>>>> tray` markers there, run the tests, merge.

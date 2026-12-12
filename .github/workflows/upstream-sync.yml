@@ -2,7 +2,7 @@ name: Sync with the tray
 
 # Once a day (and by hand): bring the changes of the newest tray release into the shared core files
 # (scripts/upstream-sync.sh), run the full CI on a branch, then put it on main. A conflict or a red
-# CI leaves the branch auto/upstream for a person and the run red (GitHub mails about a failed run).
+# CI leaves the branch auto/upstream with a pull request for a person.
 on:
   schedule:
     - cron: "30 5 * * *"
@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
   actions: write
 
 concurrency: upstream-sync
@@ -38,6 +39,7 @@ jobs:
         env:
           TAG: ${{ steps.sync.outputs.tag }}
           CONFLICTS: ${{ steps.sync.outputs.conflicts }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -45,7 +47,9 @@ jobs:
           git push --force origin HEAD:refs/heads/auto/upstream
           if [ "$CONFLICTS" != 0 ]; then
             # с конфликтами не проверяем и не публикуем: ветку разбирает человек
-            echo "::error::$CONFLICTS conflict(s) with tray $TAG: resolve the markers (<<<<<<< core / >>>>>>> tray) on branch auto/upstream"
+            gh pr view auto/upstream > /dev/null 2>&1 || gh pr create --head auto/upstream --base main \
+              --title "Sync the core with tray $TAG: $CONFLICTS conflict(s)" \
+              --body "scripts/upstream-sync.sh left conflict markers (<<<<<<< core / >>>>>>> tray) in the core files. Resolve them, run the tests, merge."
             exit 1
           fi
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -69,3 +73,17 @@ jobs:
       - run: |
           git push origin HEAD:refs/heads/main
           git push origin --delete auto/upstream
+
+  # CI на ветке упал: изменения трея легли, но ядро больше не проходит проверки
+  failed:
+    needs: [prepare, ci]
+    if: failure() && needs.prepare.outputs.sha != ''
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          gh pr view auto/upstream -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 || gh pr create -R "$GITHUB_REPOSITORY" --head auto/upstream --base main \
+            --title "Sync the core with tray $TAG: CI failed" \
+            --body "The tray changes merged without conflicts, but the core no longer passes CI. Fix the branch and merge."
