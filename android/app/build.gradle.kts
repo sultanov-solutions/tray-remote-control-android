@@ -40,6 +40,7 @@ dependencies {
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
+    implementation(libs.androidx.biometric)
     implementation(libs.zxing.core)
     implementation(libs.termux.terminal.view)
     testImplementation(libs.junit)

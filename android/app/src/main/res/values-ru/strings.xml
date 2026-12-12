@@ -172,4 +172,14 @@
     <string name="files_uploading">Загрузка: %1$s</string>
     <string name="files_download_done">Скачано: %1$s</string>
     <string name="files_upload_done">Загружено файлов: %1$d</string>
+    <string name="lock_title">TRC заблокирован</string>
+    <string name="lock_unlock">Разблокировать</string>
+    <string name="auth_title">Подтвердите, что это вы</string>
+    <string name="auth_subtitle">Отпечаток пальца или блокировка экрана</string>
+    <string name="lock_setting">Спрашивать отпечаток / блокировку экрана</string>
+    <string name="lock_setting_hint">При запуске и после минуты в фоне. Ключи, созданные после включения, тоже требуют этого для подписи.</string>
+    <string name="lock_no_screen_lock">На телефоне нет блокировки экрана: приложение нельзя заблокировать, новые ключи не защищаются.</string>
+    <string name="err_locked">Приложение заблокировано: сначала разблокируйте его</string>
+    <string name="err_auth_cancelled">Проверка отменена</string>
+    <string name="key_bound">Защищён отпечатком / блокировкой экрана</string>
 </resources>

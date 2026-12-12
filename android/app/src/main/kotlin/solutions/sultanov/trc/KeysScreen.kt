@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
@@ -107,6 +109,7 @@ private fun KeyRow(k: KeyInfo, isDefault: Boolean, onShow: () -> Unit, onDefault
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(k.name, style = MaterialTheme.typography.titleMedium)
                 if (isDefault) Icon(Icons.Default.Star, stringResource(R.string.key_default), Modifier.padding(start = 6.dp), tint = MaterialTheme.colorScheme.primary)
+                if (k.bound) Icon(Icons.Default.Lock, stringResource(R.string.key_bound), Modifier.padding(start = 6.dp).size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(k.algorithm + " · " + stringResource(if (k.hardware) R.string.key_hardware else R.string.key_imported), style = MaterialTheme.typography.bodyMedium)
             Text(k.fingerprint.take(23) + "…", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)

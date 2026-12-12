@@ -172,4 +172,14 @@
     <string name="files_uploading">Uploading %1$s</string>
     <string name="files_download_done">Downloaded: %1$s</string>
     <string name="files_upload_done">Uploaded files: %1$d</string>
+    <string name="lock_title">TRC is locked</string>
+    <string name="lock_unlock">Unlock</string>
+    <string name="auth_title">Confirm it is you</string>
+    <string name="auth_subtitle">Fingerprint or screen lock</string>
+    <string name="lock_setting">Ask for fingerprint / screen lock</string>
+    <string name="lock_setting_hint">On start and after a minute in the background. Keys made after enabling this also need it to sign.</string>
+    <string name="lock_no_screen_lock">The phone has no screen lock: the app cannot be locked and new keys are not protected.</string>
+    <string name="err_locked">The app is locked: unlock it first</string>
+    <string name="err_auth_cancelled">Authentication cancelled</string>
+    <string name="key_bound">Protected by fingerprint / screen lock</string>
 </resources>

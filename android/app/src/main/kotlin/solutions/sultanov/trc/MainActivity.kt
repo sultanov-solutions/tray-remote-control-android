@@ -3,11 +3,34 @@ package solutions.sultanov.trc
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.viewModels
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import android.os.SystemClock
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -22,26 +45,47 @@ import uniffi.trc_core.sessionsCloseAll
 import uniffi.trc_core.setLanguage
 import java.util.Locale
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val vm: MainViewModel by viewModels()
-    private var wasInBackground = false
+    private val waiters = mutableListOf<(Boolean) -> Unit>()
+
+    /** Системный запрос отпечатка / PIN; одновременные просьбы делят один диалог. */
+    private fun authenticate(done: (Boolean) -> Unit) {
+        waiters += done
+        if (waiters.size > 1) return
+        fun finish(ok: Boolean) { val w = waiters.toList(); waiters.clear(); w.forEach { it(ok) } }
+        val callback = object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = finish(true)
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = finish(false)
+        }
+        // BIOMETRIC_STRONG | DEVICE_CREDENTIAL библиотека поддерживает с API 30; на 26-29 берём WEAK | DEVICE_CREDENTIAL
+        val allowed = (if (Build.VERSION.SDK_INT >= 30) BIOMETRIC_STRONG else BIOMETRIC_WEAK) or DEVICE_CREDENTIAL
+        if (BiometricManager.from(this).canAuthenticate(allowed) != BiometricManager.BIOMETRIC_SUCCESS) return finish(false)
+        val info = BiometricPrompt.PromptInfo.Builder().setTitle(getString(R.string.auth_title)).setSubtitle(getString(R.string.auth_subtitle)).setAllowedAuthenticators(allowed).build()
+        BiometricPrompt(this, ContextCompat.getMainExecutor(this), callback).authenticate(info)
+    }
+
+    private fun tryUnlock() = authenticate { if (it) vm.unlock() }
 
     /** Приложение ушло в фон: соединения с машинами закрываются (поворот экрана - не уход в фон). */
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
             sessionsCloseAll()
-            wasInBackground = true
+            vm.leftAt = SystemClock.elapsedRealtime()
         }
     }
 
-    /** Вернулись из фона: соединения закрыты, состояние устарело - опрашиваем все машины заново. */
+    /** Вернулись из фона: либо блокировка (больше минуты), либо опрос всех машин заново (соединения закрыты). Заблокировано - запрос отпечатка. */
     override fun onStart() {
         super.onStart()
-        if (wasInBackground) {
-            wasInBackground = false
-            vm.refreshAll()
-        }
+        vm.returned(SystemClock.elapsedRealtime())
+        if (vm.locked.value) tryUnlock()
+    }
+
+    override fun onDestroy() {
+        vm.askAuth = null
+        super.onDestroy()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -49,9 +93,15 @@ class MainActivity : ComponentActivity() {
         // язык ядра (тексты ошибок) следует за языком системы
         setLanguage(if (Locale.getDefault().language == "ru") "ru" else "en")
         enableEdgeToEdge()
+        vm.askAuth = ::authenticate
         setContent {
             TrcTheme {
                 val nav = rememberNavController()
+                val locked by vm.locked.collectAsState()
+                if (locked) {
+                    LockScreen(::tryUnlock)
+                    return@TrcTheme
+                }
                 NavHost(nav, startDestination = "machines") {
                     composable("machines") { MachinesScreen(vm, { nav.navigate("machine/${Uri.encode(it)}") }, { nav.navigate("edit?id=${it?.let(Uri::encode).orEmpty()}") }, { nav.navigate("settings") }, { nav.navigate("keys") }, { nav.navigate("import") }) }
                     composable("machine/{id}") {
@@ -73,6 +123,18 @@ class MainActivity : ComponentActivity() {
                 }
                 TrustDialogs(vm)
             }
+        }
+    }
+}
+
+/** Пока заблокировано, на экране только это: никакого содержимого. */
+@Composable
+private fun LockScreen(onUnlock: () -> Unit) {
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(24.dp), Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+            Icon(Icons.Default.Lock, null)
+            Text(stringResource(R.string.lock_title))
+            Button(onUnlock) { Text(stringResource(R.string.lock_unlock)) }
         }
     }
 }

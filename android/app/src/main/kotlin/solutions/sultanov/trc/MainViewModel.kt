@@ -2,6 +2,10 @@ package solutions.sultanov.trc
 
 import android.app.Application
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.security.keystore.UserNotAuthenticatedException
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -45,6 +49,8 @@ import uniffi.trc_core.serviceSet
 import uniffi.trc_core.sessionsCloseAll
 import uniffi.trc_core.terminalOpen
 import java.util.Base64
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 /** Состояние машины в списке. */
 sealed interface Row {
@@ -106,15 +112,68 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private val _p = MutableStateFlow(PairState())
     val pair: StateFlow<PairState> = _p
 
+    // ---- блокировка приложения ----
+    // Пока `locked`: нет содержимого, нет опросов, ключи не используются. Запрос отпечатка / PIN показывает Activity.
+
+    private val _locked = MutableStateFlow(lockNeeded(repo.lockEnabled() && repo.deviceSecure(), null, 0))
+    val locked: StateFlow<Boolean> = _locked
+    private val _lockOn = MutableStateFlow(repo.lockEnabled())
+    /** Настройка «спрашивать отпечаток / PIN» (действует, только если на телефоне есть блокировка экрана). */
+    val lockOn: StateFlow<Boolean> = _lockOn
+    val deviceSecure get() = repo.deviceSecure()
+
+    /** Когда приложение ушло в фон (elapsedRealtime), `null` - не уходило. */
+    var leftAt: Long? = null
+
+    /** Запрос проверки пользователя; ставит Activity. Результат `true` - прошёл. */
+    var askAuth: (((Boolean) -> Unit) -> Unit)? = null
+
+    fun confirm(done: (Boolean) -> Unit) { askAuth?.invoke(done) ?: done(false) }
+
+    fun unlock() { _locked.value = false; refreshAll() }
+
+    /** Вернулись из фона: либо блокируем, либо обновляем состояние машин (соединения закрыты). */
+    fun returned(now: Long) {
+        val left = leftAt ?: return
+        leftAt = null
+        if (lockNeeded(repo.lockEnabled() && repo.deviceSecure(), left, now)) _locked.value = true else refreshAll()
+    }
+
+    fun setLock(on: Boolean) { repo.setLockEnabled(on); _lockOn.value = on }
+
+    private val authLock = Any()
+    private var lastAuth = 0L
+
+    /** Для потока ввода-вывода: повторный запрос, когда окно проверки истекло. Параллельные запросы сливаются в один. */
+    private fun reauth(since: Long): Boolean = synchronized(authLock) {
+        if (lastAuth > since) return true
+        val f = CompletableFuture<Boolean>()
+        Handler(Looper.getMainLooper()).post { confirm { f.complete(it) } }
+        val ok = try { f.get(120, TimeUnit.SECONDS) } catch (e: Exception) { false }
+        if (ok) lastAuth = SystemClock.elapsedRealtime()
+        ok
+    }
+
+    private fun requireUnlocked() { if (_locked.value) throw SshException.Failed(app.getString(R.string.err_locked)) }
+
     /** Подписывает аппаратными ключами по просьбе ядра; закрытый ключ остаётся в Keystore. */
     private val signer = object : KeySigner {
         override fun sign(keyName: String, data: ByteArray): ByteArray {
+            requireUnlocked()
             val k = repo.keys().firstOrNull { it.hardware && it.name == keyName } ?: throw SshException.Failed(app.getString(R.string.err_no_key))
-            return try { repo.sign(k.id, data) } catch (e: Exception) { throw SshException.Failed(e.message ?: e.toString()) }
+            val t0 = SystemClock.elapsedRealtime()
+            return try {
+                try { repo.sign(k.id, data) } catch (e: UserNotAuthenticatedException) {
+                    // окно в 10 минут истекло (например, долгое переподключение терминала): один повторный запрос
+                    if (!reauth(t0)) throw SshException.Failed(app.getString(R.string.err_auth_cancelled))
+                    repo.sign(k.id, data)
+                }
+            } catch (e: SshException) { throw e } catch (e: Exception) { throw SshException.Failed(e.message ?: e.toString()) }
         }
 
         /** Расшифровывает импортированный ключ только когда ядро выбрало его для входа; экземпляр нигде не храним и не логируем. */
         override fun load(keyName: String): ImportedKey {
+            requireUnlocked()
             val k = repo.keys().firstOrNull { !it.hardware && it.name == keyName } ?: throw SshException.Failed(app.getString(R.string.err_no_key))
             val (pem, pass) = try { repo.loadSecret(k.id) } catch (e: Exception) { null } ?: throw SshException.Failed(app.getString(R.string.err_no_key))
             return ImportedKey(pem, pass)
@@ -127,7 +186,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         _s.update { it.copy(fingerprints = repo.fingerprints()) }
         reloadKeys()
         applySettings(repo.settingsText())
-        refreshAll()
+        refreshAll() // пока заблокировано, poll ничего не делает; после разблокировки опрос идёт заново
     }
 
     private fun reloadKeys() = _s.update { it.copy(keys = repo.keys(), defaultKey = repo.defaultKeyId()) }
@@ -169,6 +228,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** `keep`: после действия экран не мигает - прежние данные остаются, пока идёт повторный опрос. */
     fun poll(id: String, keep: Boolean = false) {
+        if (_locked.value) return
         jobs[id]?.cancel()
         if (!keep) setRow(id, Row.Polling)
         jobs[id] = viewModelScope.launch {

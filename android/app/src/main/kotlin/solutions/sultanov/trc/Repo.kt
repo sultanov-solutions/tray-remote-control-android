@@ -1,5 +1,6 @@
 package solutions.sultanov.trc
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
@@ -21,14 +22,15 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Ключ телефона. `line` - открытый ключ OpenSSH без комментария, `blob` - он же в бинарном виде (base64; только у аппаратных). */
-data class KeyInfo(val id: String, val name: String, val hardware: Boolean, val algorithm: String, val line: String, val fingerprint: String, val blob: String)
+/** Ключ телефона. `line` - открытый ключ OpenSSH без комментария, `blob` - он же в бинарном виде (base64; только у аппаратных), `bound` - подпись требует отпечатка / блокировки экрана. */
+data class KeyInfo(val id: String, val name: String, val hardware: Boolean, val algorithm: String, val line: String, val fingerprint: String, val blob: String, val bound: Boolean = false)
 
 /** Файлы, настройки и Keystore приложения. Всё лежит в закрытом хранилище приложения. */
 class Repo(ctx: Context) {
     private val dir = ctx.filesDir
     private val prefs = ctx.getSharedPreferences("trusted_hosts", Context.MODE_PRIVATE)
     private val settingsFile = File(dir, "settings.json")
+    private val keyguard = ctx.getSystemService(KeyguardManager::class.java)
     private val keyFile = File(dir, "key.enc") // единственный ключ первых версий, см. migrateOldKey
 
     fun settingsText(): String? = if (settingsFile.exists()) settingsFile.readText() else null
@@ -46,6 +48,13 @@ class Repo(ctx: Context) {
     fun deletedIds(): Set<String> = metaPrefs.getStringSet("deleted", emptySet())?.toSet() ?: emptySet()
     fun setDeletedIds(ids: Set<String>) = metaPrefs.edit().putStringSet("deleted", ids).apply()
 
+    /** Есть ли на телефоне защищённая блокировка экрана (PIN, графический ключ, пароль, отпечаток). */
+    fun deviceSecure(): Boolean = keyguard.isDeviceSecure
+
+    /** Блокировка приложения включена пользователем (по умолчанию да). */
+    fun lockEnabled(): Boolean = metaPrefs.getBoolean("lock", true)
+    fun setLockEnabled(on: Boolean) = metaPrefs.edit().putBoolean("lock", on).apply()
+
     fun fingerprints(): Map<String, String> = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
     fun trust(key: String, fingerprint: String) = prefs.edit().putString(key, fingerprint).apply()
     fun forget(key: String) = prefs.edit().remove(key).apply()
@@ -60,7 +69,7 @@ class Repo(ctx: Context) {
 
     fun keys(): List<KeyInfo> {
         val arr = JSONArray(keyPrefs.getString("list", "[]"))
-        return (0 until arr.length()).map { arr.getJSONObject(it).let { o -> KeyInfo(o.getString("id"), o.getString("name"), o.getBoolean("hw"), o.getString("alg"), o.getString("line"), o.getString("fp"), o.optString("blob")) } }
+        return (0 until arr.length()).map { arr.getJSONObject(it).let { o -> KeyInfo(o.getString("id"), o.getString("name"), o.getBoolean("hw"), o.getString("alg"), o.getString("line"), o.getString("fp"), o.optString("blob"), o.optBoolean("auth")) } }
     }
 
     fun defaultKeyId(): String? = keyPrefs.getString("default", null)?.takeIf { id -> keys().any { it.id == id } } ?: keys().firstOrNull()?.id
@@ -69,7 +78,7 @@ class Repo(ctx: Context) {
 
     private fun saveKeys(list: List<KeyInfo>) {
         val arr = JSONArray()
-        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("hw", it.hardware).put("alg", it.algorithm).put("line", it.line).put("fp", it.fingerprint).put("blob", it.blob)) }
+        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("hw", it.hardware).put("alg", it.algorithm).put("line", it.line).put("fp", it.fingerprint).put("blob", it.blob).put("auth", it.bound)) }
         keyPrefs.edit().putString("list", arr.toString()).apply()
     }
 
@@ -93,11 +102,14 @@ class Repo(ctx: Context) {
     /** Создаёт ключ ECDSA P-256 в Keystore: StrongBox, если он есть, иначе TEE. Закрытая часть не покидает хранилище. */
     fun createKey(name: String): KeyInfo {
         val id = newId()
+        // привязка к проверке пользователя: с API 28 и только при защищённой блокировке экрана (иначе генерация падает)
+        val bind = Build.VERSION.SDK_INT >= 28 && deviceSecure()
         fun generate(strongBox: Boolean): KeyPair {
             val spec = KeyGenParameterSpec.Builder(alias(id), KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .apply { if (strongBox) setIsStrongBoxBacked(true) }
+                .apply { if (bind) bindToUser() }
                 .build()
             return KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply { initialize(spec) }.generateKeyPair()
         }
@@ -105,9 +117,17 @@ class Repo(ctx: Context) {
         val pair = (if (Build.VERSION.SDK_INT >= 28) runCatching { generate(true) }.getOrNull() else null) ?: generate(false)
         val w = (pair.public as ECPublicKey).w
         val blob = ecdsaP256Blob(w.affineX, w.affineY)
-        val k = KeyInfo(id, name, true, "ECDSA P-256", openSshKey(blob), fingerprintOf(blob), Base64.getEncoder().encodeToString(blob))
+        val k = KeyInfo(id, name, true, "ECDSA P-256", openSshKey(blob), fingerprintOf(blob), Base64.getEncoder().encodeToString(blob), bind)
         add(k)
         return k
+    }
+
+    /** Окно в 10 минут после проверки; новый отпечаток ключ не убивает (но снятие блокировки экрана - убьёт, это делает система). */
+    private fun KeyGenParameterSpec.Builder.bindToUser() {
+        setUserAuthenticationRequired(true)
+        setInvalidatedByBiometricEnrollment(false)
+        if (Build.VERSION.SDK_INT >= 30) setUserAuthenticationParameters(AUTH_WINDOW_S, KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL)
+        else @Suppress("DEPRECATION") setUserAuthenticationValidityDurationSeconds(AUTH_WINDOW_S)
     }
 
     /** Подпись SHA-256 + ECDSA ключом из Keystore; результат в DER. Закрытый ключ остаётся внутри хранилища. */
@@ -184,6 +204,7 @@ class Repo(ctx: Context) {
     }
 
     private companion object {
+        const val AUTH_WINDOW_S = 600
         const val ALIAS = "trc-key-wrap"
         const val AES = "AES/GCM/NoPadding"
         const val IV_LEN = 12

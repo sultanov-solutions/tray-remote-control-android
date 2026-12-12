@@ -319,6 +319,7 @@ private fun Fact(name: String, value: String) = LRow(Modifier.fillMaxWidth(), ho
 @Composable
 fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onPair: () -> Unit, onPreview: () -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
+    val lockOn by vm.lockOn.collectAsState()
     var forgetKey by remember { mutableStateOf<String?>(null) }
     forgetKey?.let { k ->
         AlertDialog(
@@ -339,6 +340,15 @@ fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onPair: () -> Unit, on
                 item { Text(stringResource(if (s.settings == null) R.string.settings_none else R.string.settings_loaded, s.machines.size), style = MaterialTheme.typography.bodySmall) }
                 item { Button(onKeys) { Text(stringResource(R.string.keys)) } }
                 item { Text(stringResource(R.string.keys_count, s.keys.size), style = MaterialTheme.typography.bodySmall) }
+                item { Header(R.string.lock_setting) }
+                item {
+                    if (!vm.deviceSecure) Text(stringResource(R.string.lock_no_screen_lock), style = MaterialTheme.typography.bodySmall)
+                    else LRow(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.lock_setting_hint), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        // выключить можно только после успешного запроса
+                        Switch(lockOn, { on -> if (on) vm.setLock(true) else vm.confirm { ok -> if (ok) vm.setLock(false) } })
+                    }
+                }
                 item { Header(R.string.trusted_hosts) }
                 if (s.fingerprints.isEmpty()) item { Text(stringResource(R.string.trusted_none), style = MaterialTheme.typography.bodySmall) }
                 items(s.fingerprints.toList().sortedBy { it.first }) { (k, fp) ->
