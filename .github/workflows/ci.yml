@@ -53,7 +53,8 @@ jobs:
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --locked --version "$CARGO_NDK"
       - name: Debug APK
-        run: ./gradlew --console=plain assembleDebug
+        # репозитории плагинов иногда не отвечают с раннеров GitHub: одна повторная попытка
+        run: ./gradlew --console=plain assembleDebug || { sleep 30; ./gradlew --console=plain assembleDebug; }
         working-directory: android
       - uses: actions/upload-artifact@v4
         with:
