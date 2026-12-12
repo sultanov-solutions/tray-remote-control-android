@@ -13,11 +13,17 @@ pub struct Server {
     pub ca_pem: String,
     /// Строки запросов («GET /api/v1/pods»), по порядку.
     pub log: Arc<Mutex<Vec<String>>>,
+    /// Заголовки `Host` запросов, по порядку.
+    #[allow(dead_code)] // читает только tests/kube.rs
+    pub hosts: Arc<Mutex<Vec<String>>>,
 }
 
-fn pod(ns: &str, name: &str, state: serde_json::Value, ready: bool, restarts: u32) -> serde_json::Value {
+/// UID пода `web-1`: удаление с другим UID получает 409, как у настоящего сервера после замены пода.
+pub const WEB_UID: &str = "11111111-2222-4333-8444-555555555555";
+
+fn pod(ns: &str, name: &str, uid: &str, state: serde_json::Value, ready: bool, restarts: u32) -> serde_json::Value {
     serde_json::json!({
-        "metadata": { "namespace": ns, "name": name, "creationTimestamp": "2026-12-10T12:00:00Z" },
+        "metadata": { "namespace": ns, "name": name, "uid": uid, "creationTimestamp": "2026-12-10T12:00:00Z" },
         "spec": { "nodeName": "node-1", "containers": [{ "name": "app" }] },
         "status": { "phase": "Running", "containerStatuses": [{ "name": "app", "ready": ready, "restartCount": restarts, "state": state }] },
     })
@@ -25,16 +31,16 @@ fn pod(ns: &str, name: &str, state: serde_json::Value, ready: bool, restarts: u3
 
 fn pods(ns: Option<&str>) -> String {
     let all = [
-        pod("shop-api", "web-1", serde_json::json!({ "running": {} }), true, 2),
-        pod("shop-api", "job-x", serde_json::json!({ "waiting": { "reason": "CrashLoopBackOff" } }), false, 7),
-        pod("shop-db", "db-0", serde_json::json!({ "running": {} }), true, 0),
+        pod("shop-api", "web-1", WEB_UID, serde_json::json!({ "running": {} }), true, 2),
+        pod("shop-api", "job-x", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", serde_json::json!({ "waiting": { "reason": "CrashLoopBackOff" } }), false, 7),
+        pod("shop-db", "db-0", "99999999-8888-4777-8666-555555555555", serde_json::json!({ "running": {} }), true, 0),
     ];
     let items: Vec<_> = all.into_iter().filter(|p| ns.is_none_or(|n| p["metadata"]["namespace"] == n)).collect();
     serde_json::json!({ "items": items }).to_string()
 }
 
 /// Ответ на запрос: (код, тип, тело, по частям ли).
-fn route(method: &str, path: &str, auth_ok: bool) -> (u16, &'static str, String, bool) {
+fn route(method: &str, path: &str, auth_ok: bool, body: &str) -> (u16, &'static str, String, bool) {
     let status = |code: u16, msg: &str| (code, "application/json", serde_json::json!({ "kind": "Status", "message": msg }).to_string(), false);
     if !auth_ok {
         return status(401, "Unauthorized");
@@ -45,6 +51,7 @@ fn route(method: &str, path: &str, auth_ok: bool) -> (u16, &'static str, String,
         ("GET", "/api/v1/namespaces/shop-api/pods") => (200, "application/json", pods(Some("shop-api")), true),
         ("GET", "/api/v1/namespaces/shop-db/pods") => status(403, "pods is forbidden: User \"u\" cannot list resource \"pods\""),
         ("GET", "/api/v1/namespaces/shop-api/pods/web-1/log") if query == "tailLines=200&container=app" => (200, "text/plain", "line one\nline \u{1b}[31mtwo\n".into(), false),
+        ("DELETE", "/api/v1/namespaces/shop-api/pods/web-1") if serde_json::from_str::<serde_json::Value>(body).is_ok_and(|v| v["kind"] == "DeleteOptions" && v["preconditions"]["uid"] != WEB_UID) => status(409, "Precondition failed: UID in precondition does not match UID in record"),
         ("DELETE", "/api/v1/namespaces/shop-api/pods/web-1") => (200, "application/json", "{}".into(), false),
         _ => status(404, "not found"),
     }
@@ -60,7 +67,7 @@ pub fn start() -> Server {
     let issuer = Issuer::new(ca_params, ca_key);
     let server_key = KeyPair::generate().unwrap();
     // адрес сервера - IP, проверяется по IP SAN
-    let server_cert = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap().signed_by(&server_key, &issuer).unwrap();
+    let server_cert = CertificateParams::new(vec!["127.0.0.1".to_string(), "kube.example.com".to_string()]).unwrap().signed_by(&server_key, &issuer).unwrap();
     let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -73,13 +80,15 @@ pub fn start() -> Server {
     let port = listener.local_addr().unwrap().port();
     let log = Arc::new(Mutex::new(Vec::new()));
     let seen = log.clone();
+    let hosts = Arc::new(Mutex::new(Vec::new()));
+    let seen_hosts = hosts.clone();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             loop {
                 let Ok((tcp, _)) = listener.accept().await else { continue };
-                let (acceptor, seen) = (acceptor.clone(), seen.clone());
+                let (acceptor, seen, seen_hosts) = (acceptor.clone(), seen.clone(), seen_hosts.clone());
                 tokio::spawn(async move {
                     let Ok(mut tls) = acceptor.accept(tcp).await else { return };
                     let mut head = Vec::new();
@@ -90,12 +99,23 @@ pub fn start() -> Server {
                             Ok(n) => head.extend_from_slice(&buf[..n]),
                         }
                     }
-                    let text = String::from_utf8_lossy(&head).into_owned();
+                    // тело запроса (по Content-Length) дочитывается после заголовков
+                    let split = head.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                    let want = String::from_utf8_lossy(&head[..split]).lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                    while head.len() < split + want {
+                        match tls.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let body = String::from_utf8_lossy(&head[split..split + want]).into_owned();
+                    let text = String::from_utf8_lossy(&head[..split]).into_owned();
+                    seen_hosts.lock().unwrap().push(text.lines().find_map(|l| l.strip_prefix("Host: ")).unwrap_or("").to_string());
                     let mut first = text.lines().next().unwrap_or("").split(' ');
                     let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
                     seen.lock().unwrap().push(format!("{method} {path}"));
                     let auth_ok = text.lines().any(|l| l.eq_ignore_ascii_case(&format!("authorization: Bearer {TOKEN}")));
-                    let (code, kind, body, chunked) = route(method, path, auth_ok);
+                    let (code, kind, body, chunked) = route(method, path, auth_ok, &body);
                     let mut out = format!("HTTP/1.1 {code} X\r\nContent-Type: {kind}\r\nConnection: close\r\n").into_bytes();
                     if chunked {
                         out.extend(b"Transfer-Encoding: chunked\r\n\r\n");
@@ -115,7 +135,7 @@ pub fn start() -> Server {
             }
         });
     });
-    Server { port, ca_pem: ca_cert.pem(), log }
+    Server { port, ca_pem: ca_cert.pem(), log, hosts }
 }
 
 /// kubeconfig с токеном; `extra` дописывается в раздел cluster (например, `tls-server-name`).

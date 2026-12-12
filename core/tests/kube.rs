@@ -3,9 +3,9 @@
 
 mod kube_server;
 
-use kube_server::{kubeconfig, start, TOKEN};
+use kube_server::{kubeconfig, start, TOKEN, WEB_UID};
 use trc_core::config::Config;
-use trc_core::kube_api::{credentials, list_pods, pod_delete, pod_log};
+use trc_core::kube_api::{credentials, list_pods, list_pods_uids, pod_delete, pod_log};
 
 fn cluster(only: &str) -> trc_core::config::Cluster {
     trc_core::lang::pin("en");
@@ -44,11 +44,18 @@ fn pods_logs_delete_over_tls() {
     assert!(pod_log(&k, None, "shop-api", "gone", "app", 200).unwrap_err().contains("Not found"));
     let before = srv.log.lock().unwrap().len();
     assert!(pod_log(&k, None, "shop-api", "../x", "app", 200).unwrap_err().contains("not valid"));
-    assert!(pod_delete(&k, None, "Shop", "web-1").unwrap_err().contains("not valid"));
+    assert!(pod_delete(&k, None, "Shop", "web-1", WEB_UID).unwrap_err().contains("not valid"));
+    // UID не по формату не уходит в запрос
+    assert!(pod_delete(&k, None, "shop-api", "web-1", "x\"}").unwrap_err().contains("not valid"));
     assert_eq!(srv.log.lock().unwrap().len(), before);
 
-    pod_delete(&k, None, "shop-api", "web-1").unwrap();
-    assert!(srv.log.lock().unwrap().iter().any(|l| l == "DELETE /api/v1/namespaces/shop-api/pods/web-1"));
+    // UID берётся из списка подов; верный UID - под удалён, устаревший (под заменён) - 409 и понятный текст
+    let (_, uids) = list_pods_uids(&cluster(r#""context": "c1""#), &k, None).unwrap();
+    assert_eq!(uids[&("shop-api".to_string(), "web-1".to_string())], WEB_UID);
+    let stale = "00000000-0000-4000-8000-000000000000";
+    assert!(pod_delete(&k, None, "shop-api", "web-1", stale).unwrap_err().contains("already replaced"));
+    pod_delete(&k, None, "shop-api", "web-1", &uids[&("shop-api".to_string(), "web-1".to_string())]).unwrap();
+    assert_eq!(srv.log.lock().unwrap().iter().filter(|l| l.as_str() == "DELETE /api/v1/namespaces/shop-api/pods/web-1").count(), 2);
 
     // не тот токен
     let bad = credentials(&kubeconfig(srv.port, &srv.ca_pem, "nope", ""), "").unwrap();
@@ -69,7 +76,20 @@ fn server_certificate_is_verified() {
     let text = kubeconfig(srv.port, &srv.ca_pem, TOKEN, "").lines().filter(|l| !l.contains("certificate-authority-data")).collect::<Vec<_>>().join("\n");
     assert!(list_pods(&one, &credentials(&text, "").unwrap(), None).unwrap_err().contains("certificate"));
     // явное insecure-skip-tls-verify в kubeconfig: проходит, и флаг виден приложению
-    let k = credentials(&kubeconfig(srv.port, &other.ca_pem, TOKEN, "    insecure-skip-tls-verify: true\n"), "").unwrap();
+    let full = kubeconfig(srv.port, &other.ca_pem, TOKEN, "    insecure-skip-tls-verify: true\n");
+    assert!(credentials(&full, "").err().unwrap().contains("contradictory"));
+    let no_ca = full.lines().filter(|l| !l.contains("certificate-authority-data")).collect::<Vec<_>>().join("\n");
+    let k = credentials(&no_ca, "").unwrap();
     assert!(k.insecure);
     assert_eq!(list_pods(&one, &k, None).unwrap().pods.len(), 3);
+}
+
+#[test]
+fn host_header_is_the_server_address() {
+    let srv = start();
+    let one = cluster(r#""context": "c1""#);
+    // SNI и проверка сертификата - по tls-server-name, а `Host` - адрес сервера, как у kubectl
+    let k = credentials(&kubeconfig(srv.port, &srv.ca_pem, TOKEN, "    tls-server-name: kube.example.com\n"), "").unwrap();
+    assert_eq!(list_pods(&one, &k, None).unwrap().pods.len(), 3);
+    assert_eq!(srv.hosts.lock().unwrap().last().unwrap(), &format!("127.0.0.1:{}", srv.port));
 }

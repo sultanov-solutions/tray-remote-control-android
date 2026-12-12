@@ -785,7 +785,7 @@ fn kubernetes_through_machine() {
     let (settings_text, ctx) = (settings("gw"), None::<String>);
     let line = trc_core::kube_api::cluster_pod_log(settings_text.clone(), "shop".into(), kubeconfig.clone(), ctx.clone(), "shop-api".into(), "web-1".into(), "app".into(), 200, keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), fps(&fp)).unwrap();
     assert!(line.starts_with("line one"));
-    trc_core::kube_api::cluster_pod_delete(settings_text, "shop".into(), kubeconfig.clone(), ctx, "shop-api".into(), "web-1".into(), keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), fps(&fp)).unwrap();
+    trc_core::kube_api::cluster_pod_delete(settings_text, "shop".into(), kubeconfig.clone(), ctx, "shop-api".into(), "web-1".into(), kube_server::WEB_UID.into(), keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), fps(&fp)).unwrap();
     assert!(api.log.lock().unwrap().iter().any(|l| l.starts_with("DELETE ")));
 
     // неизвестный ключ хоста машины - ошибка для вопроса о доверии, а не прямой вход

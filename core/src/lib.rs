@@ -42,6 +42,8 @@ pub struct ClusterInfo {
     pub label: String,
     /// Контекст, названный в настройках; пусто - выбирает пользователь телефона (или `current-context`).
     pub context: String,
+    /// Название машины, через которую идёт вход (`via`); пусто - напрямую.
+    pub via: String,
 }
 
 /// Итог разбора файла настроек: машины, кластеры и замечания (на языке настроек).
@@ -56,11 +58,13 @@ pub struct SettingsSummary {
 #[uniffi::export]
 pub fn parse_settings(text: String) -> SettingsSummary {
     let c = phone_config(&text);
+    let via_label = |id: &str| c.machines.iter().find(|m| m.id == id).map(|m| m.label.clone()).unwrap_or_default();
+    // замечания к кластерам не показываем: путь kubeconfig с компьютера на телефоне не нужен, а вход через
+    // несуществующую машину `kube_api` сам отвергает в строке кластера
+    let clusters = config::Config::from_text(&text).clusters.into_iter().map(|k| ClusterInfo { via: via_label(&k.via), id: k.id, label: k.label, context: k.context }).collect();
     SettingsSummary {
         machines: c.machines.into_iter().map(|m| MachineInfo { id: m.id, label: m.label, local: m.local }).collect(),
-        // замечания к кластерам не показываем: путь kubeconfig с компьютера на телефоне не нужен, а вход через
-        // несуществующую машину `kube_api` сам отвергает в строке кластера
-        clusters: config::Config::from_text(&text).clusters.into_iter().map(|k| ClusterInfo { id: k.id, label: k.label, context: k.context }).collect(),
+        clusters,
         problems: c.problems,
     }
 }

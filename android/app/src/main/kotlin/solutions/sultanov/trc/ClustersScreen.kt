@@ -143,6 +143,7 @@ fun ClusterScreen(vm: MainViewModel, id: String, onPod: (ns: String, pod: String
     }) { pad ->
         PullToRefreshBox(row is KubeRow.Polling, { vm.pollCluster(id) }, Modifier.padding(pad).fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                s.clusters.firstOrNull { it.id == id }?.via?.takeIf { it.isNotEmpty() }?.let { item { Text(stringResource(R.string.kube_via, it), style = MaterialTheme.typography.bodySmall) } }
                 if (err != null) item { Text(err, color = MaterialTheme.colorScheme.error) }
                 if (row is KubeRow.NoConfig) item { Button(import) { Text(stringResource(R.string.kube_import)) } }
                 if (row is KubeRow.Error) item { OutlinedButton(import) { Text(stringResource(R.string.kube_replace)) } }
@@ -216,7 +217,7 @@ fun PodScreen(vm: MainViewModel, cluster: String, ns: String, name: String, onBa
                     confirm = false
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) { vm.podDelete(cluster, ns, name) }
+                            withContext(Dispatchers.IO) { vm.podDelete(cluster, ns, name, pod?.uid.orEmpty()) }
                             snack.showSnackbar(restarted)
                             onBack()
                         } catch (e: Exception) {
@@ -290,6 +291,8 @@ fun ClusterSettingsRow(vm: MainViewModel, c: ClusterInfo, row: KubeRow?) {
     }
     Column {
         Text(c.label, style = MaterialTheme.typography.titleSmall)
+        if (c.via.isNotEmpty()) Text(stringResource(R.string.kube_via, c.via), style = MaterialTheme.typography.bodySmall)
+        if ((row as? KubeRow.Ready)?.a?.insecure == true || (row as? KubeRow.Error)?.insecure == true) Text("⚠ " + stringResource(R.string.kube_insecure), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         Text(stringResource(if (has) R.string.kube_imported else R.string.kube_no_file), style = MaterialTheme.typography.bodySmall)
         LRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(import) { Text(stringResource(if (has) R.string.kube_replace else R.string.kube_import)) }
@@ -307,7 +310,13 @@ fun KubeContextDialog(vm: MainViewModel) {
     AlertDialog(
         onDismissRequest = { vm.chooseContext(null) },
         title = { Text(stringResource(R.string.kube_choose_context)) },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) { p.contexts.forEach { TextButton({ vm.chooseContext(it) }) { Text(it) } } } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (p.via.isNotEmpty()) Text(stringResource(R.string.kube_via, p.via), style = MaterialTheme.typography.bodySmall)
+                p.contexts.forEach { TextButton({ vm.chooseContext(it) }) { Text(if (it in p.insecure) "⚠ $it" else it) } }
+                if (p.insecure.isNotEmpty()) Text("⚠ " + stringResource(R.string.kube_insecure), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        },
         confirmButton = {},
         dismissButton = { TextButton({ vm.chooseContext(null) }) { Text(stringResource(R.string.cancel)) } },
     )

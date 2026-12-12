@@ -15,7 +15,7 @@ fn kubeconfig_token_and_contexts() {
     let k = credentials(&text, "").unwrap();
     assert_eq!((k.host.as_str(), k.port, k.prefix.as_str(), k.tls_name.as_str(), k.token.as_deref(), k.insecure), ("10.0.0.5", 6443, "", "10.0.0.5", Some("abc"), false));
     assert!(k.ca.is_none());
-    assert_eq!(contexts(&text).unwrap(), (vec!["c1".to_string(), "c2".to_string()], "c1".to_string()));
+    assert_eq!(contexts(&text).unwrap(), (vec!["c1".to_string(), "c2".to_string()], "c1".to_string(), vec![]));
     assert!(err(credentials(&text, "nope")).contains("no such context"));
     // контекст не выбран и их два: просим выбрать; один - берём его
     let two = text.replace("current-context: c1\n", "");
@@ -86,4 +86,67 @@ fn http_responses() {
     // коды отказа
     assert!(ok_body(401, vec![]).unwrap_err().contains("did not accept"));
     assert_eq!(ok_body(500, br#"{"message":"boom"}"#.to_vec()).unwrap_err(), "500 boom");
+}
+
+#[test]
+fn chunk_size_overflow_is_an_error() {
+    crate::lang::pin("en");
+    let raw = |size: &str| format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\nabc\r\n0\r\n\r\n");
+    // `size + 2` переполнило бы usize
+    assert!(parse_response(raw("ffffffffffffffff").as_bytes()).is_err());
+    assert!(parse_response(raw("fffffffffffffffe").as_bytes()).is_err());
+    // один кусок больше предела ответа
+    assert!(parse_response(raw(&format!("{:x}", MAX_BODY + 1)).as_bytes()).unwrap_err().contains("too large"));
+}
+
+#[test]
+fn yaml_bombs_are_refused() {
+    crate::lang::pin("en");
+    let started = std::time::Instant::now();
+    // «бомба» из псевдонимов
+    let mut bomb = String::from("a: &a [x, x, x, x, x, x, x, x, x]\n");
+    for (prev, next) in ('a'..'j').zip('b'..='j') {
+        bomb.push_str(&format!("{next}: &{next} [*{prev}, *{prev}, *{prev}, *{prev}, *{prev}, *{prev}, *{prev}, *{prev}, *{prev}]\n"));
+    }
+    assert!(err(credentials(&bomb, "")).contains("cannot be read"));
+    assert!(contexts(&bomb).is_err());
+    // вложенность
+    let deep = format!("a: {}{}\n", "[".repeat(10_000), "]".repeat(10_000));
+    assert!(contexts(&deep).is_err());
+    let nested = format!("{}x: 1\n", (0..70).map(|i| format!("{}k{i}:\n", "  ".repeat(i))).collect::<String>() + &"  ".repeat(70));
+    assert!(contexts(&nested).is_err());
+    assert!(started.elapsed() < Duration::from_secs(2));
+    // обычный kubeconfig проходит
+    assert!(contexts(&cfg("    token: t\n", "")).is_ok());
+}
+
+#[test]
+fn insecure_flag_rules() {
+    crate::lang::pin("en");
+    let user = "    token: t\n";
+    // отключённая проверка вместе с корнем - отказ, как у kubectl
+    let e = err(credentials(&cfg(user, "    insecure-skip-tls-verify: true\n    certificate-authority-data: aGVsbG8=\n"), ""));
+    assert!(e.contains("contradictory"), "{e}");
+    // флаг виден в списке контекстов (оба контекста тестового файла на одном кластере)
+    let (_, _, insecure) = contexts(&cfg(user, "    insecure-skip-tls-verify: true\n")).unwrap();
+    assert_eq!(insecure, ["c1", "c2"]);
+}
+
+#[test]
+fn host_header_forms() {
+    let k = |server: &str, extra: &str| credentials(&cfg("    token: t\n", extra).replace("https://10.0.0.5:6443", server), "").unwrap();
+    assert_eq!(k("https://[fd00::1]:8443", "").host_header(), "[fd00::1]:8443");
+    assert_eq!(k("https://[fd00::1]", "").host_header(), "[fd00::1]");
+    assert_eq!(k("https://10.0.0.5:6443", "").host_header(), "10.0.0.5:6443");
+    assert_eq!(k("https://api.example.com", "    tls-server-name: other.example.com\n").host_header(), "api.example.com");
+}
+
+#[test]
+fn pod_uid_format() {
+    assert!(uid_ok("11111111-2222-4333-8444-555555555555"));
+    assert!(!uid_ok("11111111-2222-4333-8444-55555555555"));
+    assert!(!uid_ok("11111111_2222-4333-8444-555555555555"));
+    assert!(!uid_ok("1111111g-2222-4333-8444-555555555555"));
+    let list = r#"{"items":[{"metadata":{"namespace":"a","name":"p","uid":"11111111-2222-4333-8444-555555555555"}},{"metadata":{"namespace":"a","name":"q","uid":"bad"}}]}"#;
+    assert_eq!(pod_uids(list).len(), 1);
 }

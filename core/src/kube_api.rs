@@ -50,25 +50,54 @@ pub struct Creds {
     client: Option<(Vec<u8>, Vec<u8>)>,
 }
 
+/// Глубже в настоящем kubeconfig не бывает.
+const MAX_YAML_DEPTH: usize = 64;
+
 /// Значения YAML как строки: пароль `12345` или флаг `true` для разбора не отличаются от текста.
-fn yaml_json(y: &yaml_rust2::Yaml) -> Value {
+/// Глубже `MAX_YAML_DEPTH` - `null` (`check_yaml` такое отсекает раньше).
+fn yaml_json(y: &yaml_rust2::Yaml, depth: usize) -> Value {
     use yaml_rust2::Yaml;
+    if depth > MAX_YAML_DEPTH {
+        return Value::Null;
+    }
+    let sub = |v| yaml_json(v, depth + 1);
     match y {
         Yaml::String(s) | Yaml::Real(s) => Value::String(s.clone()),
         Yaml::Integer(i) => Value::String(i.to_string()),
         Yaml::Boolean(b) => Value::String(b.to_string()),
-        Yaml::Array(a) => Value::Array(a.iter().map(yaml_json).collect()),
-        Yaml::Hash(h) => Value::Object(h.iter().filter_map(|(k, v)| Some((k.as_str()?.to_string(), yaml_json(v)))).collect()),
+        Yaml::Array(a) => Value::Array(a.iter().map(sub).collect()),
+        Yaml::Hash(h) => Value::Object(h.iter().filter_map(|(k, v)| Some((k.as_str()?.to_string(), sub(v)))).collect()),
         _ => Value::Null,
     }
 }
 
+/// До загрузки в дерево: псевдонимы (`*a`, «бомба» из вложенных ссылок) и вложенность глубже `MAX_YAML_DEPTH` отвергаются.
+/// Настоящему kubeconfig ни то, ни другое не нужно.
+fn check_yaml(text: &str) -> Result<(), ()> {
+    use yaml_rust2::parser::{Event, Parser};
+    let (mut parser, mut depth) = (Parser::new_from_str(text), 0usize);
+    loop {
+        match parser.next_token().map_err(|_| ())?.0 {
+            Event::Alias(_) => return Err(()),
+            Event::SequenceStart(..) | Event::MappingStart(..) => {
+                depth += 1;
+                if depth > MAX_YAML_DEPTH {
+                    return Err(());
+                }
+            }
+            Event::SequenceEnd | Event::MappingEnd => depth = depth.saturating_sub(1),
+            Event::StreamEnd => return Ok(()),
+            _ => {}
+        }
+    }
+}
+
 fn load(text: &str) -> Result<Value, String> {
-    if text.len() > MAX_KUBECONFIG {
+    if text.len() > MAX_KUBECONFIG || check_yaml(text).is_err() {
         return Err(t("phone.kube_config_bad").into());
     }
     let docs = yaml_rust2::YamlLoader::load_from_str(text).map_err(|_| t("phone.kube_config_bad").to_string())?;
-    match docs.first().map(yaml_json) {
+    match docs.first().map(|d| yaml_json(d, 0)) {
         Some(v @ Value::Object(_)) => Ok(v),
         _ => Err(t("phone.kube_config_bad").into()),
     }
@@ -82,11 +111,16 @@ fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
 
-/// Контексты kubeconfig и текущий (`current-context`, пусто - не выбран).
-pub fn contexts(text: &str) -> Result<(Vec<String>, String), String> {
+/// Контексты kubeconfig, текущий (`current-context`, пусто - не выбран) и контексты, у которых проверка сертификата отключена.
+pub fn contexts(text: &str) -> Result<(Vec<String>, String, Vec<String>), String> {
     let v = load(text)?;
-    let list = v["contexts"].as_array().map(|l| l.iter().filter_map(|c| c["name"].as_str()).filter(|n| kube::context_ok(n)).map(String::from).collect()).unwrap_or_default();
-    Ok((list, str_of(&v, "current-context").to_string()))
+    let list: Vec<String> = v["contexts"].as_array().map(|l| l.iter().filter_map(|c| c["name"].as_str()).filter(|n| kube::context_ok(n)).map(String::from).collect()).unwrap_or_default();
+    let insecure = list
+        .iter()
+        .filter(|n| named(&v, "contexts", n).and_then(|c| named(&v, "clusters", str_of(&c["context"], "cluster"))).is_some_and(|k| str_of(&k["cluster"], "insecure-skip-tls-verify") == "true"))
+        .cloned()
+        .collect();
+    Ok((list, str_of(&v, "current-context").to_string(), insecure))
 }
 
 fn data(v: &Value, key: &str) -> Result<Option<Vec<u8>>, String> {
@@ -134,6 +168,11 @@ pub fn credentials(text: &str, context: &str) -> Result<Creds, String> {
         return Err(t("phone.kube_needs_files").into());
     }
 
+    // как kubectl: отключить проверку и дать корень одновременно нельзя
+    let insecure = str_of(cluster, "insecure-skip-tls-verify") == "true";
+    if insecure && !str_of(cluster, "certificate-authority-data").is_empty() {
+        return Err(t("phone.kube_insecure_with_ca").into());
+    }
     let server = str_of(cluster, "server");
     let rest = server.strip_prefix("https://").ok_or_else(|| t("phone.kube_bad_server").to_string())?;
     let (authority, path) = rest.split_once('/').map(|(a, p)| (a, format!("/{p}"))).unwrap_or((rest, String::new()));
@@ -168,7 +207,16 @@ pub fn credentials(text: &str, context: &str) -> Result<Creds, String> {
     if token.is_none() && basic.is_none() && client.is_none() {
         return Err(t("phone.kube_no_credentials").into());
     }
-    Ok(Creds { host, port, prefix: path.trim_end_matches('/').to_string(), tls_name, ca: data(cluster, "certificate-authority-data")?, insecure: str_of(cluster, "insecure-skip-tls-verify") == "true", token, basic, client })
+    Ok(Creds { host, port, prefix: path.trim_end_matches('/').to_string(), tls_name, ca: data(cluster, "certificate-authority-data")?, insecure, token, basic, client })
+}
+
+impl Creds {
+    /// Заголовок `Host` как у kubectl: адрес сервера из `server` (не `tls-server-name`; SNI берётся из него отдельно),
+    /// IPv6 в скобках, порт - если не 443.
+    fn host_header(&self) -> String {
+        let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
+        if self.port == 443 { host } else { format!("{host}:{}", self.port) }
+    }
 }
 
 // ---------------------------------------------------------------- TLS и HTTP
@@ -248,11 +296,16 @@ fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
             if size == 0 {
                 return Ok((status, out));
             }
-            if rest.len() < size + 2 || &rest[size..size + 2] != b"\r\n" {
+            // кусок не больше того, что ещё помещается в предел ответа
+            if size > MAX_BODY - out.len().min(MAX_BODY) {
+                return Err(crate::lang::t("kube.the_cluster_answer_is_too").into());
+            }
+            let end = size.checked_add(2).ok_or_else(bad)?;
+            if rest.len() < end || &rest[size..end] != b"\r\n" {
                 return Err(bad());
             }
             out.extend_from_slice(&rest[..size]);
-            rest = &rest[size + 2..];
+            rest = &rest[end..];
         }
     }
     if let Some(n) = header("content-length").and_then(|v| v.parse::<usize>().ok()) {
@@ -262,7 +315,7 @@ fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
     Ok((status, body.to_vec()))
 }
 
-async fn exchange(k: &Creds, stream: Option<Box<dyn Io>>, method: &str, path: &str) -> Result<(u16, Vec<u8>), String> {
+async fn exchange(k: &Creds, stream: Option<Box<dyn Io>>, method: &str, path: &str, body: Option<&str>) -> Result<(u16, Vec<u8>), String> {
     let stream: Box<dyn Io> = match stream {
         Some(s) => s,
         None => match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect((k.host.as_str(), k.port))).await {
@@ -279,13 +332,17 @@ async fn exchange(k: &Creds, stream: Option<Box<dyn Io>>, method: &str, path: &s
     };
     let name = ServerName::try_from(k.tls_name.clone()).map_err(|_| t("phone.kube_bad_server").to_string())?;
     let mut tls = tokio_rustls::TlsConnector::from(Arc::new(tls_config(k)?)).connect(name, stream).await.map_err(|e| kube::explain(&format!("tls: {e}")))?;
-    let mut req = format!("{method} {}{path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: trc-android\r\nAccept: */*\r\nConnection: close\r\n", k.prefix, if k.port == 443 { k.tls_name.clone() } else { format!("{}:{}", k.tls_name, k.port) });
+    let mut req = format!("{method} {}{path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: trc-android\r\nAccept: */*\r\nConnection: close\r\n", k.prefix, k.host_header());
     if let Some(tok) = &k.token {
         req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
     } else if let Some((u, p)) = &k.basic {
         req.push_str(&format!("Authorization: Basic {}\r\n", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}"))));
     }
+    if let Some(b) = body {
+        req.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", b.len()));
+    }
     req.push_str("\r\n");
+    req.push_str(body.unwrap_or(""));
     tls.write_all(req.as_bytes()).await.map_err(|e| kube::explain(&e.to_string()))?;
     tls.flush().await.map_err(|e| kube::explain(&e.to_string()))?;
     let (mut raw, mut buf) = (Vec::new(), vec![0u8; 16384]);
@@ -307,13 +364,13 @@ async fn exchange(k: &Creds, stream: Option<Box<dyn Io>>, method: &str, path: &s
 }
 
 /// Один запрос: код ответа и тело. `via` - сессия машины, через которую идёт вход (иначе напрямую).
-fn call(k: &Creds, via: Option<&Session>, method: &str, path: &str) -> Result<(u16, Vec<u8>), String> {
+fn call(k: &Creds, via: Option<&Session>, method: &str, path: &str, body: Option<&str>) -> Result<(u16, Vec<u8>), String> {
     // канал открывается блокирующим вызовом сессии, поэтому до `block_on`
     let stream: Option<Box<dyn Io>> = match via {
         Some(s) => Some(Box::new(s.open_tcp(&k.host, k.port).map_err(|e| format!("{}: {e}", crate::lang::t("kube.could_not_reach_the_cluster")))?)),
         None => None,
     };
-    rt().block_on(async { tokio::time::timeout(REQUEST_TIMEOUT, exchange(k, stream, method, path)).await }).unwrap_or_else(|_| Err(crate::lang::t("kube.the_api_server_is_not").into()))
+    rt().block_on(async { tokio::time::timeout(REQUEST_TIMEOUT, exchange(k, stream, method, path, body)).await }).unwrap_or_else(|_| Err(crate::lang::t("kube.the_api_server_is_not").into()))
 }
 
 /// Тело успешного ответа или понятная причина отказа (тексты трея: 401, 403, прочее).
@@ -342,6 +399,12 @@ fn names_ok(ns: &str, pod: &str, container: Option<&str>) -> Result<(), String> 
 
 /// Опрос кластера как у трея (`kube::poll`): все поды сразу или по каждому выбранному пространству имён.
 pub fn list_pods(c: &Cluster, k: &Creds, via: Option<&Session>) -> Result<kube::Answer, String> {
+    list_pods_uids(c, k, via).map(|(a, _)| a)
+}
+
+/// То же и UID подов (для удаления с условием), см. `pod_uids`.
+pub fn list_pods_uids(c: &Cluster, k: &Creds, via: Option<&Session>) -> Result<(kube::Answer, PodUids), String> {
+    let uids = std::cell::RefCell::new(HashMap::new());
     // ошибка: (запрет именно на это пространство имён, понятный текст)
     let ask = |ns: Option<&str>| -> Result<Vec<kube::Pod>, (bool, String)> {
         let path = match ns {
@@ -349,10 +412,12 @@ pub fn list_pods(c: &Cluster, k: &Creds, via: Option<&Session>) -> Result<kube::
             Some(_) => return Err((false, t("phone.kube_bad_name").into())),
             None => "/api/v1/pods".to_string(),
         };
-        let (status, body) = call(k, via, "GET", &path).map_err(|e| (false, e))?;
+        let (status, body) = call(k, via, "GET", &path, None).map_err(|e| (false, e))?;
         let denied = status == 403;
         let body = ok_body(status, body).map_err(|e| (denied, e))?;
-        kube::parse_pods(&String::from_utf8_lossy(&body)).map_err(|e| (false, e))
+        let text = String::from_utf8_lossy(&body);
+        uids.borrow_mut().extend(pod_uids(&text));
+        kube::parse_pods(&text).map_err(|e| (false, e))
     };
     let mut answer = kube::Answer::default();
     match &c.only {
@@ -374,22 +439,45 @@ pub fn list_pods(c: &Cluster, k: &Creds, via: Option<&Session>) -> Result<kube::
         }
     }
     answer.pods.retain(|p| kube::wanted(c, p));
-    Ok(answer)
+    Ok((answer, uids.into_inner()))
 }
 
 /// Последние `lines` строк журнала контейнера. Текст очищен от управляющих знаков (как всё от кластера).
 pub fn pod_log(k: &Creds, via: Option<&Session>, ns: &str, pod: &str, container: &str, lines: u32) -> Result<String, String> {
     names_ok(ns, pod, Some(container))?;
-    let (status, body) = call(k, via, "GET", &format!("/api/v1/namespaces/{ns}/pods/{pod}/log?tailLines={}&container={container}", lines.clamp(1, MAX_LOG_LINES)))?;
+    let (status, body) = call(k, via, "GET", &format!("/api/v1/namespaces/{ns}/pods/{pod}/log?tailLines={}&container={container}", lines.clamp(1, MAX_LOG_LINES)), None)?;
     let body = ok_body(status, body)?;
     Ok(String::from_utf8_lossy(&body).lines().map(|l| kube::clean_text(l, 2000)).collect::<Vec<_>>().join("\n"))
 }
 
-/// Удаляет под (его пересоздаст контроллер): «перезапуск».
-pub fn pod_delete(k: &Creds, via: Option<&Session>, ns: &str, pod: &str) -> Result<(), String> {
+/// UID объекта Kubernetes: 36 знаков, 8-4-4-4-12 шестнадцатеричных цифр.
+pub fn uid_ok(uid: &str) -> bool {
+    uid.len() == 36 && uid.chars().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+/// Удаляет под (его пересоздаст контроллер): «перезапуск». Удаляется только под с этим `uid` (из списка подов):
+/// если под уже заменён новым, сервер отвечает 409 и ничего не удаляется.
+pub fn pod_delete(k: &Creds, via: Option<&Session>, ns: &str, pod: &str, uid: &str) -> Result<(), String> {
     names_ok(ns, pod, None)?;
-    let (status, body) = call(k, via, "DELETE", &format!("/api/v1/namespaces/{ns}/pods/{pod}"))?;
+    if !uid_ok(uid) {
+        return Err(t("phone.kube_bad_name").into());
+    }
+    let opts = format!(r#"{{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{{"uid":"{uid}"}}}}"#);
+    let (status, body) = call(k, via, "DELETE", &format!("/api/v1/namespaces/{ns}/pods/{pod}"), Some(&opts))?;
+    if status == 409 {
+        return Err(t("phone.kube_pod_replaced").into());
+    }
     ok_body(status, body).map(|_| ())
+}
+
+/// UID подов по `(пространство имён, имя)`.
+pub type PodUids = HashMap<(String, String), String>;
+
+/// UID подов из ответа сервера по `(пространство имён, имя)`: общий разбор подов (`kube.rs`) UID не знает.
+fn pod_uids(text: &str) -> PodUids {
+    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let items = v["items"].as_array().map(|l| l.as_slice()).unwrap_or(&[]);
+    items.iter().filter_map(|p| Some(((str_of(&p["metadata"], "namespace").to_string(), str_of(&p["metadata"], "name").to_string()), Some(str_of(&p["metadata"], "uid")).filter(|u| uid_ok(u))?.to_string()))).collect()
 }
 
 // ---------------------------------------------------------------- UniFFI
@@ -415,6 +503,8 @@ pub struct PodInfo {
     pub node: String,
     pub containers: Vec<String>,
     pub health: PodHealth,
+    /// UID пода из ответа сервера (пусто, если его нет или он не по формату): нужен для удаления.
+    pub uid: String,
 }
 
 /// Итог опроса кластера. `error` пуст, если связь есть; `insecure` - проверка сертификата отключена в kubeconfig.
@@ -431,14 +521,16 @@ pub struct ClusterAnswer {
 pub struct KubeconfigInfo {
     pub contexts: Vec<String>,
     pub current: String,
+    /// Контексты, у которых проверка сертификата сервера отключена (`insecure-skip-tls-verify`).
+    pub insecure: Vec<String>,
     pub error: String,
 }
 
 #[uniffi::export]
 pub fn kubeconfig_contexts(text: String) -> KubeconfigInfo {
     match contexts(&text) {
-        Ok((contexts, current)) => KubeconfigInfo { contexts, current, error: String::new() },
-        Err(error) => KubeconfigInfo { contexts: vec![], current: String::new(), error },
+        Ok((contexts, current, insecure)) => KubeconfigInfo { contexts, current, insecure, error: String::new() },
+        Err(error) => KubeconfigInfo { contexts: vec![], current: String::new(), insecure: vec![], error },
     }
 }
 
@@ -462,6 +554,10 @@ fn prepare(settings_text: &str, cluster_id: &str, kubeconfig: &str, context: Opt
         Ok(c) => c,
         Err(e) => return Ok(Err(e)),
     };
+    // без проверки сертификата токен или пароль мог бы прочесть любой на пути от машины `via` до сервера
+    if !cluster.via.is_empty() && creds.insecure && (creds.token.is_some() || creds.basic.is_some()) {
+        return Ok(Err(t("phone.kube_insecure_via").into()));
+    }
     let via = if cluster.via.is_empty() {
         None
     } else {
@@ -489,9 +585,9 @@ pub fn cluster_pods(settings_text: String, cluster_id: String, kubeconfig: Strin
         Err(e) => return Ok(failure(e, false)),
     };
     let insecure = creds.insecure;
-    Ok(match list_pods(&cluster, &creds, via.as_deref()) {
+    Ok(match list_pods_uids(&cluster, &creds, via.as_deref()) {
         Err(e) => failure(e, insecure),
-        Ok(a) => {
+        Ok((a, uids)) => {
             let now = kube::now();
             let pods = a
                 .pods
@@ -506,6 +602,7 @@ pub fn cluster_pods(settings_text: String, cluster_id: String, kubeconfig: Strin
                     age: kube::age(p.created, now),
                     node: p.node.clone(),
                     containers: p.containers.clone(),
+                    uid: uids.get(&(p.ns.clone(), p.name.clone())).cloned().unwrap_or_default(),
                     health: match p.health() {
                         kube::Health::Good => PodHealth::Good,
                         kube::Health::Done => PodHealth::Done,
@@ -527,12 +624,12 @@ pub fn cluster_pod_log(settings_text: String, cluster_id: String, kubeconfig: St
     pod_log(&creds, via.as_deref(), &ns, &pod, &container, lines).map_err(failed)
 }
 
-/// Удаляет под («перезапуск»: его пересоздаст контроллер).
+/// Удаляет под («перезапуск»: его пересоздаст контроллер); `uid` - из `PodInfo`, заменённый под не удаляется.
 #[uniffi::export]
 #[allow(clippy::too_many_arguments)]
-pub fn cluster_pod_delete(settings_text: String, cluster_id: String, kubeconfig: String, context: Option<String>, ns: String, pod: String, keys: Vec<PhoneKey>, default_key: Option<String>, signer: Arc<dyn KeySigner>, fingerprints: HashMap<String, String>) -> Result<(), SshError> {
+pub fn cluster_pod_delete(settings_text: String, cluster_id: String, kubeconfig: String, context: Option<String>, ns: String, pod: String, uid: String, keys: Vec<PhoneKey>, default_key: Option<String>, signer: Arc<dyn KeySigner>, fingerprints: HashMap<String, String>) -> Result<(), SshError> {
     let (_, creds, via) = prepare(&settings_text, &cluster_id, &kubeconfig, context.as_deref(), &keys, default_key.as_deref(), &signer, &fingerprints)?.map_err(failed)?;
-    pod_delete(&creds, via.as_deref(), &ns, &pod).map_err(failed)
+    pod_delete(&creds, via.as_deref(), &ns, &pod, &uid).map_err(failed)
 }
 
 #[cfg(test)]

@@ -79,7 +79,8 @@ sealed interface KubeRow {
 }
 
 /** Выбор контекста kubeconfig кластера: ждёт ответа пользователя. */
-data class KubePick(val cluster: String, val contexts: List<String>)
+/** `insecure` - контексты без проверки сертификата; `via` - название машины входа (пусто - напрямую). */
+data class KubePick(val cluster: String, val contexts: List<String>, val insecure: Set<String>, val via: String)
 
 /** Итог действия на машине для экрана машины: фраза в снэкбар и хвост вывода (может быть пустым). */
 data class Notice(val machine: String, val text: String, val output: String)
@@ -249,27 +250,33 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val kubeJobs = HashMap<String, Job>()
 
-    fun pollCluster(id: String, keep: Boolean = false) {
+    /** `insecure` - флаг из свежего файла kubeconfig; без него при ошибке остаётся прежний известный флаг строки. */
+    fun pollCluster(id: String, keep: Boolean = false, insecure: Boolean? = null) {
         if (_locked.value) return
+        val known = insecure ?: when (val r = _s.value.kubeRows[id]) {
+            is KubeRow.Ready -> r.a.insecure
+            is KubeRow.Error -> r.insecure
+            else -> false
+        }
         kubeJobs[id]?.cancel()
         if (!keep) setKube(id, KubeRow.Polling)
         kubeJobs[id] = viewModelScope.launch {
-            val row = withContext(Dispatchers.IO) { runPollCluster(id) }
+            val row = withContext(Dispatchers.IO) { runPollCluster(id, known) }
             setKube(id, row)
         }
     }
 
     private fun setKube(id: String, row: KubeRow) = _s.update { it.copy(kubeRows = it.kubeRows + (id to row)) }
 
-    private fun runPollCluster(id: String): KubeRow {
+    private fun runPollCluster(id: String, known: Boolean): KubeRow {
         if (!repo.hasKubeconfig(id)) return KubeRow.NoConfig
         return try {
             val a = kubeCall(id) { st, cfg, ctx -> clusterPods(st.settings ?: "", id, cfg, ctx, phoneKeys(st), defaultKeyName(st), signer, st.fingerprints) }
-            if (a.error.isEmpty()) KubeRow.Ready(a) else KubeRow.Error(a.error, a.insecure)
+            if (a.error.isEmpty()) KubeRow.Ready(a) else KubeRow.Error(a.error, a.insecure || known)
         } catch (e: SshException) {
-            untrusted(e)?.let { KubeRow.Untrusted(it.key, it.changed) } ?: KubeRow.Error(e.message ?: e.toString(), false)
+            untrusted(e)?.let { KubeRow.Untrusted(it.key, it.changed) } ?: KubeRow.Error(e.message ?: e.toString(), known)
         } catch (e: Exception) {
-            KubeRow.Error(e.message ?: e.toString(), false)
+            KubeRow.Error(e.message ?: e.toString(), known)
         }
     }
 
@@ -290,8 +297,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         kubeCall(cluster) { st, cfg, ctx -> clusterPodLog(st.settings ?: "", cluster, cfg, ctx, ns, pod, container, 200u, phoneKeys(st), defaultKeyName(st), signer, st.fingerprints) }
 
     /** Удаляет под («перезапуск»), потом кластер опрашивается заново. Блокирующий вызов. */
-    fun podDelete(cluster: String, ns: String, pod: String) {
-        kubeCall(cluster) { st, cfg, ctx -> clusterPodDelete(st.settings ?: "", cluster, cfg, ctx, ns, pod, phoneKeys(st), defaultKeyName(st), signer, st.fingerprints) }
+    fun podDelete(cluster: String, ns: String, pod: String, uid: String) {
+        kubeCall(cluster) { st, cfg, ctx -> clusterPodDelete(st.settings ?: "", cluster, cfg, ctx, ns, pod, uid, phoneKeys(st), defaultKeyName(st), signer, st.fingerprints) }
         pollCluster(cluster, keep = true)
     }
 
@@ -305,10 +312,14 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             return@launch toast(e.message ?: e.toString())
         }
-        toast(R.string.kube_saved)
+        val cluster = _s.value.clusters.firstOrNull { it.id == id }
+        // контекст, которым будет пользоваться кластер; пусто - в файле их несколько и выбирает пользователь
+        val ctx = cluster?.context?.takeIf { it.isNotEmpty() } ?: info.current.ifEmpty { info.contexts.singleOrNull().orEmpty() }
+        val insecure = if (ctx.isEmpty()) info.insecure.isNotEmpty() else ctx in info.insecure
+        toast(app.getString(R.string.kube_saved) + if (insecure) ". " + app.getString(R.string.kube_insecure) else "")
         // контекст не назван в настройках и в файле их несколько: спрашиваем
-        if (_s.value.clusters.firstOrNull { it.id == id }?.context.isNullOrEmpty() && info.contexts.size > 1) _s.update { it.copy(kubePick = KubePick(id, info.contexts)) }
-        pollCluster(id)
+        if (cluster?.context.isNullOrEmpty() && info.contexts.size > 1) _s.update { it.copy(kubePick = KubePick(id, info.contexts, info.insecure.toSet(), cluster?.via.orEmpty())) }
+        pollCluster(id, insecure = if (ctx.isEmpty()) false else insecure)
     }
 
     fun removeKubeconfig(id: String) {
@@ -318,14 +329,21 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** «Сменить контекст»: список читается из сохранённого файла. */
     fun pickContext(id: String) {
-        val info = repo.loadKubeconfig(id)?.let { kubeconfigContexts(it) } ?: return
-        if (info.contexts.size > 1) _s.update { it.copy(kubePick = KubePick(id, info.contexts)) }
+        viewModelScope.launch {
+            try {
+                // расшифровка тем же путём, что у остальных вызовов: только при снятой блокировке и не в главном потоке
+                val info = withContext(Dispatchers.IO) { kubeCall(id) { _, cfg, _ -> kubeconfigContexts(cfg) } }
+                if (info.contexts.size > 1) _s.update { it.copy(kubePick = KubePick(id, info.contexts, info.insecure.toSet(), it.clusters.firstOrNull { c -> c.id == id }?.via.orEmpty())) }
+            } catch (e: Exception) {
+                toast(e.message ?: e.toString())
+            }
+        }
     }
 
     fun chooseContext(name: String?) {
         val p = _s.value.kubePick ?: return
         _s.update { it.copy(kubePick = null) }
-        if (name != null) { repo.setKubeContext(p.cluster, name); pollCluster(p.cluster) }
+        if (name != null) { repo.setKubeContext(p.cluster, name); pollCluster(p.cluster, insecure = name in p.insecure) }
     }
 
     fun hasKubeconfig(id: String) = repo.hasKubeconfig(id)

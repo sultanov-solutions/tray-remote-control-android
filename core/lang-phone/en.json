@@ -48,5 +48,8 @@
   "phone.kube_not_found": "Not found: the pod may have been deleted already",
   "phone.kube_bad_name": "The name of the namespace, pod or container is not valid",
   "phone.kube_no_cluster": "The cluster {id} is not in the settings",
-  "phone.kube_no_kubeconfig": "Import the kubeconfig of this cluster first"
+  "phone.kube_no_kubeconfig": "Import the kubeconfig of this cluster first",
+  "phone.kube_insecure_with_ca": "The kubeconfig both skips the certificate check (insecure-skip-tls-verify) and gives a certificate authority: this is contradictory, remove one of them",
+  "phone.kube_insecure_via": "Refused: the kubeconfig does not check the server certificate, and the token or password would go through the entry machine unprotected; fix the certificate check in the kubeconfig or sign in with a client certificate",
+  "phone.kube_pod_replaced": "The pod was already replaced by a new one - refresh the list and try again"
 }
