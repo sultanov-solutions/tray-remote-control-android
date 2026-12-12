@@ -206,7 +206,11 @@ pub fn bad_key() -> SshError {
 async fn tcp(t: &Target) -> Result<tokio::net::TcpStream, SshError> {
     match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect((t.host.as_str(), t.port))).await {
         Err(_) => Err(failed("timed out")),
-        Ok(Err(e)) => Err(failed(&dns_hint(&e))),
+        Ok(Err(e)) if is_dns(&e) => Err(SshError::Failed {
+            // текст трея говорит про VPN «на этом компьютере» - на телефоне своя фраза
+            text: tr!("имя «{}» не находится с этого телефона: нет сети или имя есть только во внутренней сети / VPN", "the name \"{}\" cannot be found from this phone: no network, or the name exists only in an internal network / VPN", t.host),
+        }),
+        Ok(Err(e)) => Err(failed(&e.to_string())),
         Ok(Ok(s)) => {
             let _ = s.set_nodelay(true);
             Ok(s)
@@ -214,15 +218,10 @@ async fn tcp(t: &Target) -> Result<tokio::net::TcpStream, SshError> {
     }
 }
 
-/// Ошибка поиска имени у Rust не имеет понятного текста, подставляем фразу, которую знает `explain`.
-fn dns_hint(e: &std::io::Error) -> String {
-    let s = e.to_string();
-    let l = s.to_lowercase();
-    if l.contains("refused") || l.contains("unreachable") || l.contains("no route") || l.contains("timed out") {
-        s
-    } else {
-        format!("could not resolve hostname: {s}")
-    }
+/// Ошибка поиска имени (getaddrinfo), а не соединения: у Rust это текст «failed to lookup address …».
+fn is_dns(e: &std::io::Error) -> bool {
+    let l = e.to_string().to_lowercase();
+    l.contains("lookup address") || l.contains("resolve") || l.contains("name or service not known") || l.contains("no address associated")
 }
 
 pub struct Output {
