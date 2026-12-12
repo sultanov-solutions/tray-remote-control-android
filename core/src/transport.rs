@@ -135,7 +135,7 @@ impl client::Handler for Check {
     }
 }
 
-fn rt() -> &'static tokio::runtime::Runtime {
+pub(crate) fn rt() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime"))
 }
@@ -303,6 +303,23 @@ impl Session {
                     Output { code: code.unwrap_or(-1), out: String::from_utf8_lossy(&out).into_owned(), err }
                 }
             }
+        })
+    }
+
+    /// Канал с терминалом (pty `xterm-256color`): `command` - строка для `exec` (как `ssh -t host <команда>` трея),
+    /// без неё - оболочка пользователя.
+    pub fn open_pty(&self, cols: u32, rows: u32, command: Option<&str>) -> Result<russh::Channel<client::Msg>, String> {
+        let Some(handle) = &self.handle else { return Err(crate::phone_lang::t("phone.session_closed").into()) };
+        rt().block_on(async {
+            let timed = |e: russh::Error| crate::ssh_text::explain(&e.to_string());
+            let ch = tokio::time::timeout(CONNECT_TIMEOUT, handle.channel_open_session()).await.map_err(|_| crate::ssh_text::explain("timed out"))?.map_err(timed)?;
+            ch.request_pty(true, "xterm-256color", cols, rows, 0, 0, &[]).await.map_err(timed)?;
+            match command {
+                Some(c) => ch.exec(true, c).await,
+                None => ch.request_shell(true).await,
+            }
+            .map_err(timed)?;
+            Ok(ch)
         })
     }
 

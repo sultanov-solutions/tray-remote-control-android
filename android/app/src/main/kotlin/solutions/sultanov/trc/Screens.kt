@@ -162,11 +162,11 @@ private fun MachineRow(label: String, row: Row, onLong: () -> Unit, onClick: () 
 private class Ask(val title: String, val text: String, val button: String, val danger: Boolean = false, val onOk: () -> Unit)
 
 /** Что экран умеет делать на машине; всё идёт через `MainViewModel`, пока на машине занято другое - кнопки отключены. */
-private class Acts(val busy: String?, val ask: (Ask) -> Unit, val service: (String, Boolean) -> Unit, val command: (String) -> Unit, val container: (String, ContainerOp) -> Unit)
+private class Acts(val busy: String?, val ask: (Ask) -> Unit, val service: (String, Boolean) -> Unit, val terminal: (kind: String, arg: String) -> Unit, val container: (String, ContainerOp) -> Unit)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MachineScreen(vm: MainViewModel, id: String, onEdit: () -> Unit, onBack: () -> Unit) {
+fun MachineScreen(vm: MainViewModel, id: String, onEdit: () -> Unit, onTerminal: (kind: String, arg: String) -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
     val label = s.machines.firstOrNull { it.id == id }?.label ?: id
     val row = s.rows[id] ?: Row.Polling
@@ -205,7 +205,7 @@ fun MachineScreen(vm: MainViewModel, id: String, onEdit: () -> Unit, onBack: () 
     }) { pad ->
         val err = rowError(row)
         val machineActions = remember(s.settings, id) { vm.actionsOf(id) }
-        val acts = Acts(s.busy[id], { ask = it }, { svc, on -> vm.setService(id, svc, on) }, { vm.runCommand(id, it) }, { name, op -> vm.containerOp(id, name, op) })
+        val acts = Acts(s.busy[id], { ask = it }, { svc, on -> vm.setService(id, svc, on) }, onTerminal, { name, op -> vm.containerOp(id, name, op) })
         PullToRefreshBox(row is Row.Polling, { vm.poll(id) }, Modifier.padding(pad).fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (err != null) item { Text(err, color = MaterialTheme.colorScheme.error) }
@@ -221,6 +221,7 @@ private fun fmtUptime(sec: ULong): String {
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.details(r: PollResult, a: MachineActions, machine: String, acts: Acts) {
+    item { Button({ acts.terminal("shell", "") }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.terminal)) } }
     item { Header(R.string.sec_system) }
     item { Fact(R.string.f_host, r.hostName) }
     item { Fact(R.string.f_os, r.os) }
@@ -252,8 +253,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.details(r: PollResult
             val title = stringResource(R.string.run_title, c.label)
             val text = stringResource(R.string.run_text, machine, c.run)
             val run = stringResource(R.string.run)
-            ActionRow(c.label, if (c.terminal) stringResource(R.string.needs_terminal) else c.run, acts.busy == "cmd:${c.id}") {
-                Button({ acts.ask(Ask(title, text, run) { acts.command(c.id) }) }, enabled = acts.busy == null && !c.terminal) { Text(run) }
+            ActionRow(c.label, c.run, false) {
+                Button({ acts.ask(Ask(title, text, run) { acts.terminal("cmd", c.id) }) }) { Text(run) }
             }
         }
     }
@@ -264,11 +265,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.details(r: PollResult
             val stopText = stringResource(R.string.ctr_stop_text, c.name, machine)
             val restartText = stringResource(R.string.ctr_restart_text, c.name, machine)
             val (start, stop, restart) = Triple(stringResource(R.string.ctr_start), stringResource(R.string.ctr_stop), stringResource(R.string.ctr_restart))
+            val console = stringResource(R.string.ctr_console)
             val free = acts.busy == null
             ActionRow(c.name, c.state, acts.busy == "ctr:${c.id}") {
                 IconButton({ menu = true }, enabled = free) { Icon(Icons.Default.MoreVert, stringResource(R.string.ctr_actions)) }
                 DropdownMenu(menu, { menu = false }) {
                     // доступность пунктов как в трее
+                    DropdownMenuItem({ Text(console) }, { menu = false; acts.terminal("console", c.id) }, enabled = c.state == "running")
                     DropdownMenuItem({ Text(start) }, { menu = false; acts.container(c.id, ContainerOp.START) }, enabled = c.state != "running")
                     DropdownMenuItem({ Text(stop) }, { menu = false; acts.ask(Ask(stop, stopText, stop) { acts.container(c.id, ContainerOp.STOP) }) }, enabled = c.state != "exited" && c.state != "created")
                     DropdownMenuItem({ Text(restart) }, { menu = false; acts.ask(Ask(restart, restartText, restart) { acts.container(c.id, ContainerOp.RESTART) }) }, enabled = c.state == "running")

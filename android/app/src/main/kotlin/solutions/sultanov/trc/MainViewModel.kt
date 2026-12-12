@@ -27,7 +27,6 @@ import uniffi.trc_core.PairHost
 import uniffi.trc_core.PairPreview
 import uniffi.trc_core.PhoneKey
 import uniffi.trc_core.PollResult
-import uniffi.trc_core.commandRun
 import uniffi.trc_core.containerAction
 import uniffi.trc_core.machineActions
 import uniffi.trc_core.machineDelete
@@ -39,7 +38,11 @@ import uniffi.trc_core.pairOpen as corePairOpen
 import uniffi.trc_core.parseSettings
 import uniffi.trc_core.poll
 import uniffi.trc_core.publicKeyOf
+import uniffi.trc_core.TermKind
+import uniffi.trc_core.Terminal
+import uniffi.trc_core.TerminalSink
 import uniffi.trc_core.serviceSet
+import uniffi.trc_core.terminalOpen
 import java.util.Base64
 
 /** Состояние машины в списке. */
@@ -63,7 +66,7 @@ data class UiState(
     val fingerprints: Map<String, String> = emptyMap(),
     val rows: Map<String, Row> = emptyMap(),
     val prompts: List<TrustPrompt> = emptyList(),
-    /** Машина -> какое действие на ней идёт ("svc:id", "cmd:id", "ctr:имя"); пока идёт, остальные действия машины недоступны. */
+    /** Машина -> какое действие на ней идёт ("svc:id", "ctr:имя"); пока идёт, остальные действия машины недоступны. */
     val busy: Map<String, String> = emptyMap(),
     val notice: Notice? = null,
 )
@@ -206,7 +209,17 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun setService(id: String, service: String, on: Boolean) = act(id, "svc:$service") { st, keys -> serviceSet(st.settings ?: "", id, service, on, keys, defaultKeyName(st), signer, st.fingerprints) }
 
-    fun runCommand(id: String, command: String) = act(id, "cmd:$command") { st, keys -> commandRun(st.settings ?: "", id, command, keys, defaultKeyName(st), signer, st.fingerprints) }
+    /** Открывает терминал на машине. Вход блокирующий: звать не из главного потока. Ключ хоста не принят - вопрос уходит в очередь, ошибка - тому, кто открывает. */
+    fun openTerminal(id: String, kind: TermKind, cols: Int, rows: Int, sink: TerminalSink): Terminal {
+        val st = _s.value
+        if (st.keys.isEmpty()) throw SshException.Failed(app.getString(R.string.err_no_key))
+        try {
+            return terminalOpen(st.settings ?: "", id, kind, cols.toUInt(), rows.toUInt(), phoneKeys(st), defaultKeyName(st), signer, st.fingerprints, sink)
+        } catch (e: SshException) {
+            untrusted(e)
+            throw e
+        }
+    }
 
     fun containerOp(id: String, name: String, op: ContainerOp) = act(id, "ctr:$name") { st, keys -> containerAction(st.settings ?: "", id, name, op, keys, defaultKeyName(st), signer, st.fingerprints) }
 

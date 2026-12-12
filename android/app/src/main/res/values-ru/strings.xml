@@ -128,7 +128,6 @@
     <string name="run">Выполнить</string>
     <string name="run_title">Выполнить %1$s?</string>
     <string name="run_text">На %1$s:\n\n%2$s</string>
-    <string name="needs_terminal">Нужен терминал - появится вместе с терминалом</string>
     <string name="svc_off_title">Выключить %1$s?</string>
     <string name="svc_off_text">Соединения и туннели, идущие через эту службу, оборвутся. Включить её снова можно отсюда.</string>
     <string name="svc_off_lockout_text">Телефон ходит на %1$s через сеть этой самой службы (%2$s). После выключения связь пропадёт, и включить службу отсюда будет НЕЛЬЗЯ - только с консоли машины или по другому адресу.\n\nТочно выключить?</string>
@@ -140,4 +139,11 @@
     <string name="ctr_restart_text">Перезапустить контейнер %1$s на %2$s?\n\nНесколько секунд он будет недоступен.</string>
     <string name="output">Вывод</string>
     <string name="ctr_actions">Действия с контейнером</string>
+    <string name="terminal">Терминал</string>
+    <string name="ctr_console">Консоль</string>
+    <string name="term_connecting">Подключение…</string>
+    <string name="term_lost">Связь потеряна, подключаемся снова: %1$s</string>
+    <string name="term_ended">[сеанс завершён]</string>
+    <string name="term_reconnect">Подключить снова</string>
+    <string name="term_paste">Вставить</string>
 </resources>

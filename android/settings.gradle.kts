@@ -10,6 +10,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // только библиотеки Termux (terminal-view / terminal-emulator): они публикуются лишь здесь
+        maven("https://jitpack.io") { content { includeGroup("com.github.termux.termux-app") } }
     }
 }
 

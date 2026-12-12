@@ -9,6 +9,7 @@ lifecycle = "2.11.1"
 junit = "4.13.2"
 camerax = "1.7.0"
 zxing = "3.5.4"
+termux = "v0.118.3"
 
 [libraries]
 androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
@@ -23,6 +24,8 @@ androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", versi
 androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
 # только декодер QR (без Google Play services и ML Kit)
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
+# экран терминала: сам эмулятор (terminal-emulator приходит за ним) - Apache 2.0
+termux-terminal-view = { module = "com.github.termux.termux-app:terminal-view", version.ref = "termux" }
 junit = { module = "junit:junit", version.ref = "junit" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 

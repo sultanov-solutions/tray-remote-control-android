@@ -186,12 +186,12 @@ fn ssh_transport_end_to_end() {
     assert!(!r.online && r.error.contains("no key"), "{}", r.error);
 }
 
-/// Действия на машине: службы со своими командами, команды в фоне, отказы. Настоящих служб и контейнеров нет:
+/// Действия на машине: службы со своими командами, отказы. Настоящих служб и контейнеров нет:
 /// включение - это `touch` / `rm` файла во временной папке.
 #[test]
 #[ignore = "needs sshd and ssh-keygen (build container); run: docker/build.sh test"]
 fn actions_on_machine() {
-    use trc_core::actions::{command_run, container_action, machine_actions, service_set, ContainerOp};
+    use trc_core::actions::{container_action, machine_actions, service_set, ContainerOp};
     trc_core::lang::pin("en");
     let dir = std::env::temp_dir().join(format!("trc-ssh-actions-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -220,10 +220,10 @@ fn actions_on_machine() {
     let signer = || Arc::new(NoSigner(key.clone()));
     let exists = |p: &Path| p.exists();
 
-    // список для экрана: терминальная команда помечена
+    // список для экрана
     let a = machine_actions(settings.clone(), "dev".into());
     assert_eq!(a.services.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["demo", "broken"]);
-    assert_eq!(a.commands.iter().map(|c| (c.id.as_str(), c.terminal)).collect::<Vec<_>>(), [("hello", false), ("mk", false), ("edit", true)]);
+    assert_eq!(a.commands.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["hello", "mk", "edit"]);
 
     // служба: включить, выключить, сбой с кодом
     let set = |id: &str, on: bool| service_set(settings.clone(), "dev".into(), id.into(), on, keys(), Some("imported".into()), signer(), fps()).unwrap();
@@ -237,16 +237,6 @@ fn actions_on_machine() {
     assert!(!r.ok && r.code == 7 && r.text.contains("code 7"), "{}", r.text);
     let r = set("nope", true);
     assert!(!r.ok && r.text.contains("no service nope"), "{}", r.text);
-
-    // команда в фоне: вывод и код завершения; терминальная не запускается
-    let run = |id: &str| command_run(settings.clone(), "dev".into(), id.into(), keys(), Some("imported".into()), signer(), fps()).unwrap();
-    let r = run("hello");
-    assert!(!r.ok && r.code == 3 && r.output == "out\nerr" && r.text.contains("code 3"), "{r:?}");
-    let r = run("mk");
-    assert!(r.ok && exists(&dir.join("made")), "{}", r.text);
-    let r = run("edit");
-    assert!(!r.ok && r.text.contains("needs a terminal"), "{}", r.text);
-    assert!(!run("nope").ok);
 
     // контейнер: плохое имя и чужое имя отказ до команды; без docker в контейнере сборки - отказ по списку
     let act = |name: &str, op| container_action(settings.clone(), "dev".into(), name.into(), op, keys(), Some("imported".into()), signer(), fps()).unwrap();
@@ -266,6 +256,143 @@ fn actions_on_machine() {
     let r = service_set(settings.clone(), "dev".into(), "demo".into(), true, keys(), Some("imported".into()), signer(), Default::default());
     assert!(matches!(r, Err(SshError::HostKeyUnknown { .. })));
     assert!(!exists(&flag));
+}
+
+/// Приёмник вывода терминала для тестов: копит байты и причину закрытия.
+#[derive(Default)]
+struct Collect {
+    data: std::sync::Mutex<Vec<u8>>,
+    closed: std::sync::Mutex<Option<String>>,
+}
+impl trc_core::term::TerminalSink for Collect {
+    fn on_data(&self, data: Vec<u8>) {
+        self.data.lock().unwrap().extend(data);
+    }
+    fn on_closed(&self, reason: String) {
+        *self.closed.lock().unwrap() = Some(reason);
+    }
+}
+impl Collect {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.data.lock().unwrap()).into_owned()
+    }
+    fn wait(&self, what: &str, until: impl Fn(&Collect) -> bool) {
+        for _ in 0..200 {
+            if until(self) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("timeout waiting for {what}; output so far: {:?}, closed: {:?}", self.text(), self.closed.lock().unwrap());
+    }
+}
+
+fn have(prog: &str) -> bool {
+    Command::new("sh").args(["-c", &format!("command -v {prog}")]).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// Терминал: оболочка с pty, настроенная команда, размер, отказы; запуск tmux / screen / оболочки - по скрипту.
+#[test]
+#[ignore = "needs sshd and ssh-keygen (build container); run: docker/build.sh test"]
+fn terminal_sessions() {
+    use trc_core::term::{terminal_open, TermKind};
+    trc_core::lang::pin("en");
+    let dir = std::env::temp_dir().join(format!("trc-ssh-term-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = scopeguard(dir.clone());
+    let client = dir.join("client");
+    keygen(&client);
+    let authorized = dir.join("authorized_keys");
+    std::fs::copy(dir.join("client.pub"), &authorized).unwrap();
+    let (s1, port, host) = start_sshd(&dir, "a", &authorized);
+    let _guard = Sshd(vec![s1]);
+    let fp = fingerprint_of(&host.with_extension("pub"));
+    let me = user();
+    let settings = format!(
+        r#"{{ "machines": {{ "dev": {{ "host": "127.0.0.1", "port": {port}, "user": "{me}", "docker": true,
+            "commands": {{ "hello": {{ "label": "Hello", "run": "echo trc-cmd; tty" }} }} }},
+            "nodocker": {{ "host": "127.0.0.1", "port": {port}, "user": "{me}" }} }} }}"#
+    );
+    let key = std::fs::read_to_string(&client).unwrap();
+    let keys = || vec![PhoneKey { name: "imported".into(), kind: KeyKind::Imported }];
+    let fps = || std::collections::HashMap::from([(format!("127.0.0.1:{port}"), fp.clone())]);
+    #[allow(clippy::result_large_err)]
+    let open = |id: &str, kind: TermKind, sink: &Arc<Collect>| terminal_open(settings.clone(), id.into(), kind, 80, 24, keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), fps(), sink.clone());
+    let err = |r: Result<Arc<trc_core::term::Terminal>, SshError>| match r {
+        Err(SshError::Failed { text }) => text,
+        other => panic!("expected Failed, got {:?}", other.err()),
+    };
+
+    // 1. терминал машины: ввод доходит, вывод приходит, размер меняется, `exit` закрывает сеанс сам (пустая причина)
+    let plain = !have("tmux") && !have("screen");
+    let sink = Arc::new(Collect::default());
+    let t = open("dev", TermKind::Shell, &sink).unwrap();
+    t.write(b"echo trc-$((6*7))\n".to_vec());
+    sink.wait("shell output", |c| c.text().contains("trc-42"));
+    t.resize(100, 30);
+    if plain {
+        // в сборочном контейнере нет tmux и screen: запасная оболочка, `stty` видит новый размер
+        t.write(b"stty size\n".to_vec());
+        sink.wait("window size", |c| c.text().contains("30 100"));
+        t.write(b"exit\n".to_vec());
+        sink.wait("close", |c| c.closed.lock().unwrap().is_some());
+        assert_eq!(sink.closed.lock().unwrap().as_deref(), Some(""));
+    } else {
+        t.disconnect();
+    }
+
+    // 2. настроенная команда идёт в pty и закрывает сеанс своим выводом
+    let sink = Arc::new(Collect::default());
+    let _t = open("dev", TermKind::Command { id: "hello".into() }, &sink).unwrap();
+    sink.wait("command end", |c| c.closed.lock().unwrap().is_some());
+    let text = sink.text();
+    assert!(text.contains("trc-cmd") && text.contains("/dev/pts/") || text.contains("/dev/tty"), "{text:?}");
+    assert_eq!(sink.closed.lock().unwrap().as_deref(), Some(""));
+
+    // 3. `disconnect` не зовёт `on_closed`
+    let sink = Arc::new(Collect::default());
+    let t = open("dev", TermKind::Shell, &sink).unwrap();
+    t.write(b"echo trc-$((7*6))\n".to_vec());
+    sink.wait("shell output", |c| c.text().contains("trc-42"));
+    t.disconnect();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(sink.closed.lock().unwrap().is_none());
+
+    // 4. отказы до сети и по пути: неизвестная команда, плохое имя контейнера, docker не включён, ключ хоста
+    let sink = Arc::new(Collect::default());
+    assert!(err(open("dev", TermKind::Command { id: "nope".into() }, &sink)).contains("no command nope"));
+    for bad in ["a b", "x;rm -rf /", "$(id)", "-rf", ""] {
+        assert!(err(open("dev", TermKind::Console { container: bad.into() }, &sink)).contains("invalid container name"), "{bad}");
+    }
+    assert!(err(open("nodocker", TermKind::Console { container: "web".into() }, &sink)).contains("Docker is not enabled"));
+    assert!(!err(open("dev", TermKind::Console { container: "trc-no-such-container".into() }, &sink)).is_empty());
+    assert!(err(terminal_open(settings.clone(), "dev".into(), TermKind::Shell, 0, 24, keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), fps(), sink.clone())).contains("out of range"));
+    let r = terminal_open(settings.clone(), "dev".into(), TermKind::Shell, 80, 24, keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), Default::default(), sink.clone());
+    assert!(matches!(r, Err(SshError::HostKeyUnknown { .. })));
+    assert!(sink.text().is_empty());
+
+    // 5. запуск: tmux, иначе screen, иначе оболочка пользователя (поддельные программы в PATH)
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = |name: &str| {
+        let f = bin.join(name);
+        std::fs::write(&f, format!("#!/bin/sh\necho {name} \"$@\"\n")).unwrap();
+        Command::new("chmod").arg("755").arg(&f).status().unwrap();
+    };
+    let launch = |path: &str| {
+        let o = Command::new("sh").args(["-c", trc_core::term::LAUNCHER]).env("PATH", path).env("SHELL", bin.join("myshell")).output().unwrap();
+        String::from_utf8(o.stdout).unwrap()
+    };
+    fake("myshell");
+    let base = format!("{}:/usr/bin:/bin", bin.display());
+    if plain {
+        assert_eq!(launch(&base), "myshell -l\n");
+        fake("screen");
+        assert_eq!(launch(&base), "screen -xRR -S trc\n");
+        fake("tmux");
+        assert_eq!(launch(&base), "tmux new -A -s trc\n");
+    }
 }
 
 /// Поставщик без аппаратных ключей: подписывать не должен, импортированный ключ отдаёт из PEM.

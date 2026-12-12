@@ -128,7 +128,6 @@
     <string name="run">Run</string>
     <string name="run_title">Run %1$s?</string>
     <string name="run_text">On %1$s:\n\n%2$s</string>
-    <string name="needs_terminal">Needs a terminal - coming with the terminal step</string>
     <string name="svc_off_title">Turn off %1$s?</string>
     <string name="svc_off_text">Connections and tunnels that go through this service will drop. You can turn it back on from here.</string>
     <string name="svc_off_lockout_text">The phone reaches %1$s through the network of this very service (%2$s). After it is turned off the connection will be lost, and you will NOT be able to turn it back on from here - only from the machine\'s console or via another address.\n\nReally turn it off?</string>
@@ -140,4 +139,11 @@
     <string name="ctr_restart_text">Restart container %1$s on %2$s?\n\nIt will be unavailable for a few seconds.</string>
     <string name="output">Output</string>
     <string name="ctr_actions">Container actions</string>
+    <string name="terminal">Terminal</string>
+    <string name="ctr_console">Console</string>
+    <string name="term_connecting">Connecting…</string>
+    <string name="term_lost">Connection lost, reconnecting: %1$s</string>
+    <string name="term_ended">[session ended]</string>
+    <string name="term_reconnect">Reconnect</string>
+    <string name="term_paste">Paste</string>
 </resources>

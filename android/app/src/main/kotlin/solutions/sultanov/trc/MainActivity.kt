@@ -35,7 +35,11 @@ class MainActivity : ComponentActivity() {
                     composable("machines") { MachinesScreen(vm, { nav.navigate("machine/${Uri.encode(it)}") }, { nav.navigate("edit?id=${it?.let(Uri::encode).orEmpty()}") }, { nav.navigate("settings") }, { nav.navigate("keys") }, { nav.navigate("import") }) }
                     composable("machine/{id}") {
                         val id = it.arguments?.getString("id").orEmpty()
-                        MachineScreen(vm, id, { nav.navigate("edit?id=${Uri.encode(id)}") }) { nav.popBackStack() }
+                        MachineScreen(vm, id, { nav.navigate("edit?id=${Uri.encode(id)}") }, { kind, arg -> nav.navigate("term/${Uri.encode(id)}?kind=$kind&arg=${Uri.encode(arg)}") }) { nav.popBackStack() }
+                    }
+                    composable("term/{id}?kind={kind}&arg={arg}") {
+                        val a = it.arguments
+                        TerminalScreen(vm, a?.getString("id").orEmpty(), a?.getString("kind").orEmpty(), a?.getString("arg").orEmpty()) { nav.popBackStack() }
                     }
                     composable("edit?id={id}") { MachineSettingsScreen(vm, it.arguments?.getString("id")?.ifEmpty { null }, { nav.popBackStack("machines", false) }) { nav.popBackStack() } }
                     composable("settings") { SettingsScreen(vm, { nav.navigate("keys") }, { vm.pairReset(); nav.navigate("import") }, { nav.navigate("import") }) { nav.popBackStack() } }

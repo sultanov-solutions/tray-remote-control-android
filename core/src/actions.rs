@@ -1,4 +1,4 @@
-//! Действия на машине: включить / выключить службу, выполнить команду в фоне, запустить / остановить /
+//! Действия на машине: включить / выключить службу, запустить / остановить /
 //! перезапустить контейнер. Те же команды и проверки, что в трее (`run_action`, `container`, `on_done` в
 //! `main.rs`); соединение и проверка ключа хоста - общие с опросом (`open`). Всё собирается только из
 //! проверенных значений настроек и имён: сценарии - постоянные строки, свободного текста в оболочку нет.
@@ -38,8 +38,6 @@ pub struct CommandInfo {
     pub id: String,
     pub label: String,
     pub run: String,
-    /// Нужен терминал: в фоне такая команда не запускается.
-    pub terminal: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -62,19 +60,8 @@ pub fn machine_actions(settings_text: String, machine_id: String) -> MachineActi
     let Ok(m) = machine(&cfg, &machine_id) else { return MachineActions { services: vec![], commands: vec![] } };
     MachineActions {
         services: m.services.iter().map(|s| ServiceInfo { id: s.id.clone(), label: s.label.clone(), iface: s.iface.clone() }).collect(),
-        commands: m.commands.iter().map(|c| CommandInfo { id: c.id.clone(), label: c.label.clone(), run: c.run.clone(), terminal: needs_terminal(&c.run) }).collect(),
+        commands: m.commands.iter().map(|c| CommandInfo { id: c.id.clone(), label: c.label.clone(), run: c.run.clone() }).collect(),
     }
-}
-
-/// В трее любая команда открывается в терминале. Без терминала не годятся программы, которые рисуют экран
-/// или ждут ввода; список короткий и постоянный (shortcut: угадываем по первому слову, терминальный шаг заменит это).
-fn needs_terminal(run: &str) -> bool {
-    const SCREEN: &[&str] = &["vi", "vim", "nvim", "nano", "emacs", "less", "more", "man", "top", "htop", "btop", "mc", "tmux", "screen", "ssh", "watch", "ncdu", "nmtui", "mysql", "psql", "redis-cli"];
-    // оболочка и интерпретатор без аргументов ждут ввода; с аргументами (`sh -c ...`) работают в фоне
-    const SHELL: &[&str] = &["sh", "bash", "zsh", "fish", "python", "python3"];
-    let words: Vec<&str> = run.split_whitespace().skip_while(|w| ["sudo", "-n", "env", "exec"].contains(w) || w.contains('=')).collect();
-    let prog = words.first().and_then(|w| w.rsplit('/').next()).unwrap_or("");
-    SCREEN.contains(&prog) || (words.len() == 1 && SHELL.contains(&prog)) || words.iter().any(|w| *w == "-it" || *w == "-ti")
 }
 
 fn fail(text: String) -> ActionResult {
@@ -91,30 +78,29 @@ fn tail(s: &str) -> String {
     s[i..].to_string()
 }
 
-/// Фраза о неудаче, как `on_done` трея: sudo без пароля объясняется, прочее - как у ssh. `by_code`: у
-/// команды причина видна в выводе, поэтому вместо его первой строки - код завершения.
-fn failure(o: &Output, by_code: bool) -> String {
+/// Фраза о неудаче, как `on_done` трея: sudo без пароля объясняется, прочее - как у ssh.
+fn failure(o: &Output) -> String {
     let e = o.err.to_lowercase();
     if o.code != 0 && (e.contains("password is required") || e.contains("a terminal is required")) {
         return phone_lang::t("phone.sudo_needs_password").into();
     }
     let raw = if o.err.is_empty() { o.out.trim().to_string() } else { o.err.clone() };
-    if raw.is_empty() || (by_code && o.code > 0) {
+    if raw.is_empty() {
         crate::tr!("app.the_command_exited_with_code", code = o.code)
     } else {
         ssh_text::explain(&raw)
     }
 }
 
-fn result(o: Output, ok_text: String, by_code: bool) -> ActionResult {
+fn result(o: Output, ok_text: String) -> ActionResult {
     let ok = o.code == 0;
-    let text = if ok { ok_text } else { failure(&o, by_code) };
+    let text = if ok { ok_text } else { failure(&o) };
     let both = [o.out.trim(), o.err.trim()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join("\n");
     ActionResult { ok, code: o.code, output: tail(&both), text }
 }
 
 /// Вход на машину; отказ в доступе к ключу хоста уходит приложению ошибкой, прочее - готовым итогом.
-fn session(settings_text: &str, m: &Machine, cfg: &crate::config::Config, keys: &[PhoneKey], default_key: &Option<String>, signer: &Arc<dyn KeySigner>, fingerprints: &HashMap<String, String>) -> Result<Result<Session, ActionResult>, SshError> {
+pub(crate) fn session(settings_text: &str, m: &Machine, cfg: &crate::config::Config, keys: &[PhoneKey], default_key: &Option<String>, signer: &Arc<dyn KeySigner>, fingerprints: &HashMap<String, String>) -> Result<Result<Session, ActionResult>, SshError> {
     Ok(open(cfg, settings_text, m, keys, default_key.as_deref(), signer, fingerprints)?.map_err(fail))
 }
 
@@ -139,28 +125,19 @@ pub fn service_set(settings_text: String, machine_id: String, service_id: String
         return Ok(ActionResult { ok: true, code: o.code, output: String::new(), text: crate::lang::t("app.command_sent_the_connection_to").into() });
     }
     let state = crate::lang::t(if on { "app.on" } else { "app.off" });
-    Ok(result(o, format!("{}: {state}", svc.label), false))
+    Ok(result(o, format!("{}: {state}", svc.label)))
 }
 
-/// Выполняет в фоне команду из настроек (`commands`). Командам, которым нужен терминал, отказ: терминал будет отдельным шагом.
-#[uniffi::export]
-pub fn command_run(settings_text: String, machine_id: String, command_id: String, keys: Vec<PhoneKey>, default_key: Option<String>, signer: Arc<dyn KeySigner>, fingerprints: HashMap<String, String>) -> Result<ActionResult, SshError> {
-    let cfg = phone_config(&settings_text);
-    let m = machine(&cfg, &machine_id)?;
-    let Some(c) = m.commands.iter().find(|c| c.id == command_id) else { return Ok(fail(crate::ptr!("phone.no_command", id = command_id))) };
-    if needs_terminal(&c.run) {
-        return Ok(fail(phone_lang::t("phone.needs_terminal").into()));
+/// Контейнер из свежего `docker ps -a` на этой же машине: чужое имя не доходит до командной строки
+/// (общая проверка действий и консоли).
+pub(crate) fn find_container(s: &Session, name: &str) -> Result<poll::Container, ActionResult> {
+    let listing = run_script(s, "docker ps -a --format={{json\\ .}} 2>&1", Duration::from_secs(20), 4 << 20).map_err(fail)?;
+    let text = format!("{}{}", listing.out, listing.err);
+    if listing.code != 0 {
+        return Err(fail(if listing.code < 0 { ssh_text::explain(&listing.err) } else { poll::docker_problem(&text) }));
     }
-    let s = match session(&settings_text, m, &cfg, &keys, &default_key, &signer, &fingerprints)? {
-        Ok(s) => s,
-        Err(r) => return Ok(r),
-    };
-    // как у служб: без терминала sudo спросить пароль не может, `-n` делает отказ быстрым и понятным
-    let script = c.run.split(' ').map(|w| if w == "sudo" { "sudo -n" } else { w }).collect::<Vec<_>>().join(" ");
-    match run_script(&s, &script, TIMEOUT, READ_CAP) {
-        Ok(o) => Ok(result(o, crate::ptr!("phone.command_done", label = c.label), true)),
-        Err(text) => Ok(fail(text)),
-    }
+    let lines: Vec<&str> = text.lines().collect();
+    poll::containers(&lines).into_iter().find(|c| c.name == name).ok_or_else(|| fail(crate::ptr!("phone.container_unknown", name = name)))
 }
 
 /// `docker start|stop|restart <имя>` как в трее (без sudo). Имя проходит ту же проверку и должно быть в
@@ -180,17 +157,9 @@ pub fn container_action(settings_text: String, machine_id: String, container_nam
         Ok(s) => s,
         Err(r) => return Ok(r),
     };
-    let listing = match run_script(&s, "docker ps -a --format={{json\\ .}} 2>&1", Duration::from_secs(20), 4 << 20) {
-        Ok(o) => o,
-        Err(text) => return Ok(fail(text)),
-    };
-    let text = format!("{}{}", listing.out, listing.err);
-    if listing.code != 0 {
-        return Ok(fail(if listing.code < 0 { ssh_text::explain(&listing.err) } else { poll::docker_problem(&text) }));
-    }
-    let lines: Vec<&str> = text.lines().collect();
-    let Some(c) = poll::containers(&lines).into_iter().find(|c| c.name == container_name) else {
-        return Ok(fail(crate::ptr!("phone.container_unknown", name = container_name)));
+    let c = match find_container(&s, &container_name) {
+        Ok(c) => c,
+        Err(r) => return Ok(r),
     };
     let (verb, done) = match action {
         ContainerOp::Start => (if c.state == "paused" { "unpause" } else { "start" }, "app.started"),
@@ -199,25 +168,13 @@ pub fn container_action(settings_text: String, machine_id: String, container_nam
     };
     let ok_text = crate::tr!("app.container_name_done", done = crate::lang::t(done), name = container_name);
     match run_script(&s, &format!("docker {verb} {container_name}"), TIMEOUT, READ_CAP) {
-        Ok(o) => Ok(result(o, ok_text, false)),
+        Ok(o) => Ok(result(o, ok_text)),
         Err(text) => Ok(fail(text)),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::needs_terminal;
-
-    #[test]
-    fn terminal_guess() {
-        for t in ["vim /etc/hosts", "sudo vi /etc/hosts", "htop", "sudo -n nano x", "docker exec -it web sh", "bash", "/usr/bin/top"] {
-            assert!(needs_terminal(t), "{t}");
-        }
-        for t in ["ls -la /tmp", "sudo systemctl restart nginx", "sh -c 'echo hi'", "FOO=1 touch /tmp/x", "docker ps"] {
-            assert!(!needs_terminal(t), "{t}");
-        }
-    }
-
     #[test]
     fn tail_keeps_end_on_char_boundary() {
         let s = "я".repeat(5000);

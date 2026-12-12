@@ -29,7 +29,7 @@ russh = { version = "0.66", default-features = false, features = [
     "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1",
 ] }
 # Один runtime на процесс; потоков мало, время и сеть - всё, что нужно ядру
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time", "net", "io-util", "sync"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time", "net", "io-util", "sync", "macros"] }
 
 # Стирание ключа и фразы-пароля из памяти после входа; уже в дереве зависимостей (через russh)
 zeroize = "1"

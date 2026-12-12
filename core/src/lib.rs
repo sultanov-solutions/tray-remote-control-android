@@ -13,6 +13,7 @@ pub mod phone_lang;
 pub mod phone_settings;
 pub mod poll;
 pub mod ssh_text;
+pub mod term;
 pub mod transport;
 
 uniffi::setup_scaffolding!();
