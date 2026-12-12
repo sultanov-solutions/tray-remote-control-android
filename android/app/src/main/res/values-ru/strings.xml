@@ -77,4 +77,27 @@
     <string name="delete_key_text">Серверы, которые доверяют этому ключу, перестанут пускать телефон. Отменить нельзя.</string>
     <string name="msg_key_created">Ключ создан</string>
     <string name="msg_key_create_failed">Не удалось создать ключ: %1$s</string>
+    <string name="import_computer">Импорт с компьютера</string>
+    <string name="pair_intro">На компьютере откройте Tray Remote Control → Настройки → Подключить телефон. Затем отсканируйте QR-код или откройте сохранённый файл .trcpair.</string>
+    <string name="pair_camera_why">Камера нужна только чтобы прочитать этот QR-код: ничего не записывается и никуда не отправляется. Если не разрешите, импортируйте из файла.</string>
+    <string name="pair_camera_denied">Нет доступа к камере. Используйте «Из файла» или разрешите камеру в настройках системы.</string>
+    <string name="pair_scan">Сканировать QR-код</string>
+    <string name="pair_from_file">Из файла</string>
+    <string name="pair_scan_hint">Наведите камеру на QR-код в окне трея.</string>
+    <string name="pair_not_qr">Это не QR-код настроек</string>
+    <string name="pair_code_prompt">Введите одноразовый код, показанный рядом с QR-кодом на компьютере.</string>
+    <string name="pair_locked">Слишком много неверных кодов. Сделайте новый QR-код в трее и попробуйте снова.</string>
+    <string name="pair_checking">Проверяю код…</string>
+    <string name="pair_open">Открыть</string>
+    <string name="pair_summary">Машин: %1$d, ключей хостов: %2$d</string>
+    <string name="pair_from">Версия трея: %1$s · создан %2$s</string>
+    <string name="pair_age_now">меньше минуты назад</string>
+    <string name="pair_age_min">%1$d мин назад</string>
+    <string name="pair_replace_note">Импорт заменит текущие настройки. Проверьте ключи хостов ниже: им будет доверие без вопросов.</string>
+    <string name="pair_dropped">Отброшено как недопустимые записи: %1$d</string>
+    <string name="pair_conflicts">Конфликтов: %1$d. Хост уже доверенный с другим ключом; старый ключ остаётся. Чтобы заменить, удалите хост в Настройки → Доверенные хосты и повторите импорт.</string>
+    <string name="pair_hosts">Ключи хостов</string>
+    <string name="pair_no_hosts">В QR-коде нет ключей хостов: о них спросим при первом подключении.</string>
+    <string name="pair_conflict_item">Конфликт, не импортирован. Сейчас доверен: %1$s</string>
+    <string name="pair_import">Импортировать</string>
 </resources>

@@ -77,4 +77,27 @@
     <string name="delete_key_text">Servers that trust this key will stop accepting the phone. This cannot be undone.</string>
     <string name="msg_key_created">Key created</string>
     <string name="msg_key_create_failed">Cannot create the key: %1$s</string>
+    <string name="import_computer">Import from computer</string>
+    <string name="pair_intro">On the computer open Tray Remote Control → Settings → Connect a phone. Then scan the QR code, or open the saved .trcpair file.</string>
+    <string name="pair_camera_why">The camera is used only to read this QR code; nothing is recorded or sent anywhere. If you do not allow it, import from the file instead.</string>
+    <string name="pair_camera_denied">No camera access. Use \"From file\" instead, or allow the camera in the system settings.</string>
+    <string name="pair_scan">Scan QR code</string>
+    <string name="pair_from_file">From file</string>
+    <string name="pair_scan_hint">Point the camera at the QR code in the tray window.</string>
+    <string name="pair_not_qr">This is not a settings QR code</string>
+    <string name="pair_code_prompt">Enter the one-time code shown next to the QR code on the computer.</string>
+    <string name="pair_locked">Too many wrong codes. Make a new QR code in the tray and try again.</string>
+    <string name="pair_checking">Checking the code…</string>
+    <string name="pair_open">Open</string>
+    <string name="pair_summary">Machines: %1$d, host keys: %2$d</string>
+    <string name="pair_from">Tray version: %1$s · created %2$s</string>
+    <string name="pair_age_now">less than a minute ago</string>
+    <string name="pair_age_min">%1$d min ago</string>
+    <string name="pair_replace_note">Import replaces the current settings. Check the host keys below: they will be trusted without asking.</string>
+    <string name="pair_dropped">Entries dropped as invalid: %1$d</string>
+    <string name="pair_conflicts">Conflicts: %1$d. The host is already trusted with a different key; the old key stays. To change it, remove the host in Settings → Trusted hosts and import again.</string>
+    <string name="pair_hosts">Host keys</string>
+    <string name="pair_no_hosts">No host keys in the QR code; hosts will be asked about on the first connection.</string>
+    <string name="pair_conflict_item">Conflict, not imported. Trusted now: %1$s</string>
+    <string name="pair_import">Import</string>
 </resources>

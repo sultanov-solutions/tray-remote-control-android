@@ -34,6 +34,13 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 # Стирание ключа и фразы-пароля из памяти после входа; уже в дереве зависимостей (через russh)
 zeroize = "1"
 
+# pair.rs (перенос настроек по QR, общий с треем): версии и признаки те же, что в трее
+argon2 = { version = "0.6", features = ["zeroize"] }
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+miniz_oxide = "0.9"
+base64 = "0.23"
+getrandom = "0.4"
+
 [dev-dependencies]
 # Программный подписывающий для теста входа внешним ключом; уже в дереве зависимостей (через russh)
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }

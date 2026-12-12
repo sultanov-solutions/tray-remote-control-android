@@ -16,9 +16,13 @@ import uniffi.trc_core.ImportedKey
 import uniffi.trc_core.KeyKind
 import uniffi.trc_core.KeySigner
 import uniffi.trc_core.MachineInfo
+import uniffi.trc_core.PairException
+import uniffi.trc_core.PairHost
+import uniffi.trc_core.PairPreview
 import uniffi.trc_core.PhoneKey
 import uniffi.trc_core.PollResult
 import uniffi.trc_core.SshException
+import uniffi.trc_core.pairOpen as corePairOpen
 import uniffi.trc_core.parseSettings
 import uniffi.trc_core.poll
 import uniffi.trc_core.publicKeyOf
@@ -44,11 +48,25 @@ data class UiState(
     val prompts: List<TrustPrompt> = emptyList(),
 )
 
+/** Хост из QR для показа; `conflict` - уже доверенное другое значение (тогда отпечатки из QR не импортируются). */
+data class PlannedHost(val host: PairHost, val conflict: String?)
+
+/** Расшифрованный QR и что из него будет сделано при импорте; `add` - новые значения доверенных по ключу доверия. */
+data class PairPlan(val preview: PairPreview, val hosts: List<PlannedHost>, val add: Map<String, String>)
+
+/** Импорт по QR. До `pairImport` ничего не сохраняется. `text` - прочитанный QR (ждём код), `plan` - расшифровано. */
+data class PairState(val text: String? = null, val wrong: Int = 0, val busy: Boolean = false, val error: String? = null, val plan: PairPlan? = null)
+
+const val PAIR_PREFIX = "TRC1:"
+const val PAIR_MAX_TRIES = 5
+
 class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private val repo = Repo(app)
     private val _s = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _s
     private val jobs = HashMap<String, Job>()
+    private val _p = MutableStateFlow(PairState())
+    val pair: StateFlow<PairState> = _p
 
     /** Подписывает аппаратными ключами по просьбе ядра; закрытый ключ остаётся в Keystore. */
     private val signer = object : KeySigner {
@@ -142,6 +160,64 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         toast(R.string.msg_settings_ok)
     }
 
+    fun pairReset() { _p.value = PairState() }
+
+    /** Текст из камеры или файла: принимаем только QR настроек, дальше ждём код. */
+    fun pairText(text: String?) {
+        val t = text?.trim()
+        if (t == null || !t.startsWith(PAIR_PREFIX)) return _p.update { it.copy(error = app.getString(R.string.pair_not_qr)) }
+        _p.value = PairState(text = t)
+    }
+
+    fun pairFile(uri: Uri) = viewModelScope.launch { pairText(withContext(Dispatchers.IO) { readText(uri, PAIR_MAX_BYTES) }) }
+
+    /** Argon2 (64 МиБ) считается не в главном потоке. Неверный код - попытка; после PAIR_MAX_TRIES нужен новый QR. */
+    fun pairOpen(code: String) {
+        val st = _p.value
+        val text = st.text ?: return
+        if (st.busy || st.wrong >= PAIR_MAX_TRIES) return
+        _p.update { it.copy(busy = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val pv = withContext(Dispatchers.Default) { corePairOpen(text, code) }
+                _p.update { it.copy(busy = false, plan = plan(pv)) }
+            } catch (e: PairException.WrongCode) {
+                _p.update { it.copy(busy = false, wrong = it.wrong + 1, error = e.text) }
+            } catch (e: PairException.Failed) {
+                _p.value = PairState(error = e.text) // просрочен или не тот формат: код тут не поможет, нужен другой QR
+            } catch (e: Exception) {
+                _p.value = PairState(error = e.message ?: e.toString())
+            }
+        }
+    }
+
+    private fun plan(pv: PairPreview): PairPlan {
+        val work = HashMap(_s.value.fingerprints)
+        val hosts = pv.hosts.map { h ->
+            val merged = mergeTrust(work[h.trustKey], h.fingerprints)
+            if (merged == null) PlannedHost(h, work[h.trustKey]) else { work[h.trustKey] = merged; PlannedHost(h, null) }
+        }
+        return PairPlan(pv, hosts, work.filter { (k, v) -> _s.value.fingerprints[k] != v })
+    }
+
+    /** Подтверждённый импорт: настройки заменяются целиком, отпечатки без конфликтов добавляются, машины опрашиваются заново. */
+    fun pairImport() = viewModelScope.launch {
+        val plan = _p.value.plan ?: return@launch
+        try {
+            withContext(Dispatchers.IO) {
+                repo.saveSettings(plan.preview.settings)
+                plan.add.forEach { (k, v) -> repo.trust(k, v) }
+            }
+        } catch (e: Exception) {
+            return@launch toast(e.message ?: e.toString())
+        }
+        _s.update { it.copy(fingerprints = repo.fingerprints()) }
+        applySettings(plan.preview.settings)
+        refreshAll()
+        pairReset()
+        toast(R.string.msg_settings_ok)
+    }
+
     /** Ключ с таким именем можно завести/переименовать? (то же правило, что в диалоге) */
     fun check(name: String, self: KeyInfo? = null) = checkKeyName(name, _s.value.keys.map { it.name }, self?.name)
 
@@ -189,9 +265,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         refreshAll()
     }
 
-    /** Читает не больше 1 МБ: файл настроек и ключ намного меньше. */
-    private fun readText(uri: Uri): String? = try {
-        app.contentResolver.openInputStream(uri)?.use { it.readNBytes(MAX_BYTES + 1) }?.takeIf { it.size <= MAX_BYTES }?.let { String(it) }
+    /** Читает не больше 1 МБ (для QR из файла - 4 МиБ): файл настроек и ключ намного меньше. */
+    private fun readText(uri: Uri, max: Int = MAX_BYTES): String? = try {
+        app.contentResolver.openInputStream(uri)?.use { it.readNBytes(max + 1) }?.takeIf { it.size <= max }?.let { String(it) }
     } catch (e: Exception) {
         null
     }
@@ -201,5 +277,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val MAX_BYTES = 1 shl 20
+        const val PAIR_MAX_BYTES = 4 shl 20
     }
 }

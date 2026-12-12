@@ -361,6 +361,7 @@ impl Config {
                         for (name, pv) in m {
                             match local_path(&text(pv)) {
                                 _ if !safe_name(name) => c.problems.push(tr!("keys: недопустимое имя ключа «{}»", "keys: invalid key name \"{}\"", clean(name, 20))),
+                                None if !CHECK_FILES && text(pv).is_empty() => keys.push((name.clone(), String::new())),
                                 None => c.problems.push(tr!("keys.{name}: недопустимый путь к файлу ключа", "keys.{name}: invalid path to the key file")),
                                 Some(p) => {
                                     if CHECK_FILES && !Path::new(&p).is_file() {
@@ -563,7 +564,7 @@ fn parse_cluster(id: &str, d: &Map<String, Value>, machines: &[Machine], pre: &s
             other => problems.push(tr!("{pre}неизвестный ключ «{}»", "{pre}unknown key \"{}\"", clean(other, 20))),
         }
     }
-    if k.kubeconfig.is_empty() {
+    if k.kubeconfig.is_empty() && CHECK_FILES {
         problems.push(tr!("{pre}не задан файл kubeconfig - кластер пропущен", "{pre}the kubeconfig file is not set - cluster skipped"));
         return None;
     }

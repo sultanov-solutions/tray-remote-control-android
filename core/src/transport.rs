@@ -128,7 +128,8 @@ impl client::Handler for Check {
         // сертификаты хоста не поддерживаем: без отпечатка обычного ключа доверять нечему
         let PublicKeyOrCertificate::PublicKey { key, .. } = key else { return Ok(false) };
         let fp = key.fingerprint(HashAlg::Sha256).to_string();
-        let ok = self.expected.as_deref() == Some(fp.as_str());
+        // ожидаемых отпечатков может быть несколько через пробел (у хоста из импорта по QR разные типы ключей)
+        let ok = self.expected.as_deref().is_some_and(|e| e.split(' ').any(|x| x == fp));
         *self.seen.lock().unwrap() = Seen { fingerprint: Some(fp), accepted: ok };
         Ok(ok)
     }

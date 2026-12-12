@@ -98,7 +98,7 @@ private fun Empty(text: String, button: Int, onClick: () -> Unit) = Column(Modif
 
 /** Замечания из parse_settings: свёрнутая карточка (как строки ⚠ в трее). */
 @Composable
-private fun Problems(problems: List<String>) {
+internal fun Problems(problems: List<String>) {
     var open by remember { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth().padding(12.dp).clickable { open = !open }) {
         Column(Modifier.padding(12.dp)) {
@@ -202,7 +202,7 @@ private fun Fact(name: String, value: String) = LRow(Modifier.fillMaxWidth(), ho
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onBack: () -> Unit) {
+fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onPair: () -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
     var forgetKey by remember { mutableStateOf<String?>(null) }
     forgetKey?.let { k ->
@@ -220,6 +220,7 @@ fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onBack: () -> Unit) {
         }) { pad ->
             LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item { Button(importSettings) { Text(stringResource(R.string.import_settings_file)) } }
+                item { Button(onPair) { Text(stringResource(R.string.import_computer)) } }
                 item { Text(stringResource(if (s.settings == null) R.string.settings_none else R.string.settings_loaded, s.machines.size), style = MaterialTheme.typography.bodySmall) }
                 item { Button(onKeys) { Text(stringResource(R.string.keys)) } }
                 item { Text(stringResource(R.string.keys_count, s.keys.size), style = MaterialTheme.typography.bodySmall) }

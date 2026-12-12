@@ -5,7 +5,9 @@
 pub mod lang;
 pub mod config;
 pub mod keys;
+pub mod import;
 pub mod kube;
+pub mod pair;
 pub mod poll;
 pub mod ssh_text;
 pub mod transport;
