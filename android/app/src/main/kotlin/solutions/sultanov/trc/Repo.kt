@@ -122,14 +122,24 @@ class Repo(ctx: Context) {
     /** Расшифровывает только в памяти, для одного вызова `poll()`. */
     fun loadSecret(id: String): Pair<String, String?>? = File(keysDir, "$id.enc").takeIf { it.exists() }?.let { readSecret(it) }
 
-    /** Старый единственный ключ (key.enc) становится ключом `imported` и ключом по умолчанию. Файл тот же, формат тот же. */
+    /**
+     * Старый единственный ключ (key.enc) становится ключом `imported` (или `imported-2`... если имя занято) и ключом
+     * по умолчанию. Сначала ключ регистрируется, потом файл переименовывается: при сбое ничего не теряется.
+     * Список полон (10 ключей) - key.enc остаётся как есть.
+     */
     fun migrateOldKey(derive: (pem: String, pass: String?) -> Triple<String, String, String>?) {
         if (!keyFile.exists()) return
+        val have = keys()
+        if (have.size >= MAX_KEYS) return
+        val name = generateSequence(1) { it + 1 }.map { if (it == 1) "imported" else "imported-$it" }.first { n -> have.none { it.name.equals(n, ignoreCase = true) } }
         val id = newId()
         val info = runCatching { readSecret(keyFile) }.getOrNull()?.let { (pem, pass) -> derive(pem, pass) }
         keysDir.mkdirs()
-        check(keyFile.renameTo(File(keysDir, "$id.enc"))) { "rename failed" }
-        add(KeyInfo(id, "imported", false, info?.first ?: "?", info?.second ?: "", info?.third ?: "", ""))
+        add(KeyInfo(id, name, false, info?.first ?: "?", info?.second ?: "", info?.third ?: "", ""))
+        if (!keyFile.renameTo(File(keysDir, "$id.enc"))) {
+            saveKeys(keys().filter { it.id != id })
+            error("rename failed")
+        }
     }
 
     private fun newId() = ByteArray(8).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }

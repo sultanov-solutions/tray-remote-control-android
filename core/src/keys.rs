@@ -15,6 +15,14 @@ pub fn tray_key_name(settings: &str, machine_id: &str) -> Option<String> {
     Some(ident.to_string())
 }
 
+/// Поле `jump` машины как написано в настройках. `config.rs` молча стирает его, если машины входа нет
+/// (или она `local`, или сама входит через другую), и вход шёл бы напрямую; ядро должно это заметить.
+pub fn raw_jump(settings: &str, machine_id: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(settings).ok()?;
+    let j = v.get("machines")?.get(machine_id)?.get("jump")?.as_str()?.trim();
+    (!j.is_empty()).then(|| j.to_string())
+}
+
 /// Ключ для машины: одноимённый ключ телефона (имена без учёта регистра), иначе ключ по умолчанию.
 pub fn pick<'a, T>(keys: &'a [T], name_of: impl Fn(&T) -> &str, wanted: Option<&str>, default: Option<&str>) -> Option<&'a T> {
     let by = |n: &str| keys.iter().find(|k| name_of(k).eq_ignore_ascii_case(n));

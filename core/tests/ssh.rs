@@ -6,7 +6,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use std::sync::Arc;
 use trc_core::transport::{poll_machine, Auth, Session, SshError, Target};
-use trc_core::{KeyKind, KeySigner, PhoneKey};
+use trc_core::{ImportedKey, KeyKind, KeySigner, PhoneKey};
+use zeroize::Zeroizing;
 
 /// Гасит запущенные sshd при выходе из теста, в том числе при панике.
 struct Sshd(Vec<Child>);
@@ -86,16 +87,16 @@ fn ssh_transport_end_to_end() {
     let log1 = dir.join("sshd_a.log");
 
     let me = user();
-    let t1 = Target { host: "127.0.0.1".into(), port: port1, user: me.clone() };
-    let t2 = Target { host: "127.0.0.1".into(), port: port2, user: me.clone() };
-    let auth = Auth::Key { key: std::fs::read(&client).unwrap(), passphrase: None };
-
-    // отпечаток для диалога «доверять?»
-    assert_eq!(trc_core::transport::host_fingerprint("127.0.0.1", port1).unwrap(), fp1);
+    let t1 = Target { label: "m".into(), host: "127.0.0.1".into(), port: port1, user: me.clone() };
+    let t2 = Target { label: "m".into(), host: "127.0.0.1".into(), port: port2, user: me.clone() };
+    let auth = Auth::Key { key: Zeroizing::new(std::fs::read(&client).unwrap()), passphrase: None };
 
     // 1. нет ожидаемого отпечатка: HostKeyUnknown с тем же отпечатком, что печатает ssh-keygen
     match Session::connect(&t1, &auth, None, None) {
-        Err(SshError::HostKeyUnknown { fingerprint, .. }) => assert_eq!(fingerprint, fp1),
+        Err(SshError::HostKeyUnknown { fingerprint, trust_key, jump, label, .. }) => {
+            assert_eq!(fingerprint, fp1);
+            assert_eq!((trust_key, jump, label.as_str()), (format!("127.0.0.1:{port1}"), false, "m"));
+        }
         other => panic!("expected HostKeyUnknown, got {:?}", other.err()),
     }
     // 2. чужой отпечаток: HostKeyChanged и ни одной попытки входа
@@ -133,13 +134,13 @@ fn ssh_transport_end_to_end() {
     s.close();
 
     // 5. ключ не принят: понятная фраза
-    let bad = Auth::Key { key: std::fs::read(&other).unwrap(), passphrase: None };
+    let bad = Auth::Key { key: Zeroizing::new(std::fs::read(&other).unwrap()), passphrase: None };
     match Session::connect(&t1, &bad, Some(&fp1), None) {
         Err(SshError::Failed { text }) => assert!(text.contains("not accepted"), "{text}"),
         other => panic!("expected Failed, got {:?}", other.err()),
     }
     // порт закрыт
-    let closed = Target { host: "127.0.0.1".into(), port: free_port(), user: me.clone() };
+    let closed = Target { label: "m".into(), host: "127.0.0.1".into(), port: free_port(), user: me.clone() };
     match Session::connect(&closed, &auth, Some(&fp1), None) {
         Err(SshError::Failed { text }) => assert!(text.contains("closed"), "{text}"),
         other => panic!("expected Failed, got {:?}", other.err()),
@@ -150,9 +151,15 @@ fn ssh_transport_end_to_end() {
     let s = Session::connect(&t2, &auth, Some(&fp2), Some(&jump)).unwrap();
     assert_eq!(s.exec("echo via-jump", None, Duration::from_secs(10), 1000).out, "via-jump\n");
     let wrong_jump = (t1.clone(), auth.clone(), None);
-    assert!(matches!(Session::connect(&t2, &auth, Some(&fp2), Some(&wrong_jump)), Err(SshError::HostKeyUnknown { .. })));
-    // ключ целевого хоста за прыжком тоже проверяется
-    assert!(matches!(Session::connect(&t2, &auth, Some(&fp1), Some(&jump)), Err(SshError::HostKeyChanged { .. })));
+    match Session::connect(&t2, &auth, Some(&fp2), Some(&wrong_jump)) {
+        Err(SshError::HostKeyUnknown { trust_key, jump, .. }) => assert_eq!((trust_key, jump), (format!("127.0.0.1:{port1}"), true)),
+        other => panic!("expected HostKeyUnknown, got {:?}", other.err()),
+    }
+    // ключ целевого хоста за прыжком тоже проверяется, под ключом с маршрутом
+    match Session::connect(&t2, &auth, Some(&fp1), Some(&jump)) {
+        Err(SshError::HostKeyChanged { trust_key, jump, .. }) => assert_eq!((trust_key, jump), (format!("127.0.0.1:{port1}>127.0.0.1:{port2}"), false)),
+        other => panic!("expected HostKeyChanged, got {:?}", other.err()),
+    }
     drop(s);
 
     // 7. функция для приложения: настройки -> результат первого экрана
@@ -160,28 +167,42 @@ fn ssh_transport_end_to_end() {
         r#"{{ "machines": {{ "gate": {{ "host": "127.0.0.1", "port": {port1}, "user": "{me}" }}, "dev": {{ "host": "127.0.0.1", "port": {port2}, "user": "{me}", "jump": "gate" }} }} }}"#
     );
     let key = std::fs::read_to_string(&client).unwrap();
-    let fps = std::collections::HashMap::from([(format!("127.0.0.1:{port1}"), fp1.clone()), (format!("127.0.0.1:{port2}"), fp2.clone())]);
-    let keys = || vec![PhoneKey { name: "imported".into(), kind: KeyKind::Imported { pem: key.clone(), passphrase: None } }];
-    let r = trc_core::poll(settings.clone(), "dev".into(), keys(), Some("imported".into()), Arc::new(NoSigner), fps).unwrap();
+    // цель за прыжком доверяется под ключом с маршрутом; прыжок - под прямым
+    let fps = std::collections::HashMap::from([(format!("127.0.0.1:{port1}"), fp1.clone()), (format!("127.0.0.1:{port1}>127.0.0.1:{port2}"), fp2.clone())]);
+    let keys = || vec![PhoneKey { name: "imported".into(), kind: KeyKind::Imported }];
+    let signer = || Arc::new(NoSigner(key.clone()));
+    let r = trc_core::poll(settings.clone(), "dev".into(), keys(), Some("imported".into()), signer(), fps).unwrap();
     assert!(r.online && !r.host_name.is_empty(), "{}", r.error);
-    let r = trc_core::poll(settings.clone(), "dev".into(), keys(), Some("imported".into()), Arc::new(NoSigner), std::collections::HashMap::new());
-    assert!(matches!(r, Err(SshError::HostKeyUnknown { .. })));
+    // отпечаток под прямым ключом host:port цели за прыжком не годится
+    let direct = std::collections::HashMap::from([(format!("127.0.0.1:{port1}"), fp1.clone()), (format!("127.0.0.1:{port2}"), fp2.clone())]);
+    match trc_core::poll(settings.clone(), "dev".into(), keys(), Some("imported".into()), signer(), direct) {
+        Err(SshError::HostKeyUnknown { trust_key, jump, label, .. }) => assert_eq!((trust_key, jump, label.as_str()), (format!("127.0.0.1:{port1}>127.0.0.1:{port2}"), false, "dev")),
+        other => panic!("expected HostKeyUnknown, got {:?}", other.err()),
+    }
+    let r = trc_core::poll(settings.clone(), "dev".into(), keys(), Some("imported".into()), signer(), std::collections::HashMap::new());
+    assert!(matches!(r, Err(SshError::HostKeyUnknown { jump: true, .. })));
     // ключей нет вовсе: понятная фраза, до сети дело не доходит
-    let r = trc_core::poll(settings, "dev".into(), vec![], None, Arc::new(NoSigner), std::collections::HashMap::new()).unwrap();
+    let r = trc_core::poll(settings, "dev".into(), vec![], None, signer(), std::collections::HashMap::new()).unwrap();
     assert!(!r.online && r.error.contains("no key"), "{}", r.error);
 }
 
-/// Подписывающий, которого не должны вызывать (нет аппаратных ключей).
-struct NoSigner;
+/// Поставщик без аппаратных ключей: подписывать не должен, импортированный ключ отдаёт из PEM.
+struct NoSigner(String);
 impl KeySigner for NoSigner {
     fn sign(&self, _: String, _: Vec<u8>) -> Result<Vec<u8>, SshError> {
         panic!("no hardware key expected")
     }
+    fn load(&self, _: String) -> Result<ImportedKey, SshError> {
+        Ok(ImportedKey { pem: self.0.clone(), passphrase: None })
+    }
 }
 
-/// Программный «Keystore»: подписывает ключом P-256 и отдаёт DER, как Android.
-struct SoftSigner(Vec<(String, p256::ecdsa::SigningKey)>);
+/// Программный «Keystore»: подписывает ключом P-256 и отдаёт DER, как Android; импортированный ключ - из PEM.
+struct SoftSigner(Vec<(String, p256::ecdsa::SigningKey)>, String);
 impl KeySigner for SoftSigner {
+    fn load(&self, _: String) -> Result<ImportedKey, SshError> {
+        Ok(ImportedKey { pem: self.1.clone(), passphrase: None })
+    }
     fn sign(&self, name: String, data: Vec<u8>) -> Result<Vec<u8>, SshError> {
         use p256::ecdsa::signature::Signer;
         let (_, k) = self.0.iter().find(|(n, _)| *n == name).ok_or(SshError::Failed { text: "no such key".into() })?;
@@ -227,9 +248,9 @@ fn ecdsa_external_signer() {
     let ours = russh::keys::ssh_key::PublicKey::from_bytes(&hw_blob).unwrap().to_openssh().unwrap();
     assert_eq!(ours, hw_line);
 
-    let soft = Arc::new(SoftSigner(vec![("Work".into(), hw), ("stranger".into(), other)]));
     let (ed, ed_pub) = (dir.join("ed"), dir.join("ed.pub"));
     keygen(&ed);
+    let soft = Arc::new(SoftSigner(vec![("Work".into(), hw), ("stranger".into(), other)], std::fs::read_to_string(&ed).unwrap()));
     // на машине a доверен только ECDSA-ключ, на b только ed25519
     let (auth_a, auth_b) = (dir.join("auth_a"), dir.join("auth_b"));
     std::fs::copy(dir.join("hw.pub"), &auth_a).unwrap();
@@ -241,7 +262,7 @@ fn ecdsa_external_signer() {
     let me = user();
 
     // 1. транспорт напрямую: подпись снаружи, вход проходит; чужая подпись - «ключ не принят»
-    let ta = Target { host: "127.0.0.1".into(), port: port_a, user: me.clone() };
+    let ta = Target { label: "m".into(), host: "127.0.0.1".into(), port: port_a, user: me.clone() };
     let ext = |name: &str, blob: &[u8]| {
         let (s, n) = (soft.clone(), name.to_string());
         Auth::External { public: blob.to_vec(), sign: Arc::new(move |d| s.sign(n.clone(), d).map_err(|e| e.to_string())) }
@@ -258,7 +279,7 @@ fn ecdsa_external_signer() {
     // 2. poll(): ключ выбирается по имени из `identity`, иначе по умолчанию
     let keys = || {
         vec![
-            PhoneKey { name: "Imported".into(), kind: KeyKind::Imported { pem: std::fs::read_to_string(&ed).unwrap(), passphrase: None } },
+            PhoneKey { name: "Imported".into(), kind: KeyKind::Imported },
             PhoneKey { name: "Work".into(), kind: KeyKind::Hardware { public_blob: hw_blob.clone() } },
         ]
     };

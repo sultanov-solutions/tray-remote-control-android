@@ -1975,6 +1975,7 @@ dependencies = [
  "sys-locale",
  "tokio",
  "uniffi",
+ "zeroize",
 ]
 
 [[package]]

@@ -204,6 +204,16 @@ private fun Fact(name: String, value: String) = LRow(Modifier.fillMaxWidth(), ho
 @Composable
 fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
+    var forgetKey by remember { mutableStateOf<String?>(null) }
+    forgetKey?.let { k ->
+        AlertDialog(
+            onDismissRequest = { forgetKey = null },
+            title = { Text(stringResource(R.string.forget_title)) },
+            text = { Text(stringResource(R.string.forget_text, routeOf(k).let { (t, v) -> if (v == null) t else stringResource(R.string.trusted_via, t, v) })) },
+            confirmButton = { TextButton({ vm.forget(k); forgetKey = null }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton({ forgetKey = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
     ImportHost(vm) { importSettings ->
         Scaffold(topBar = {
             TopAppBar(title = { Text(stringResource(R.string.settings)) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } })
@@ -218,10 +228,11 @@ fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onBack: () -> Unit) {
                 items(s.fingerprints.toList().sortedBy { it.first }) { (k, fp) ->
                     LRow(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(k)
+                            val (target, via) = routeOf(k)
+                            Text(if (via == null) target else stringResource(R.string.trusted_via, target, via))
                             Text(fp, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        IconButton({ vm.forget(k) }) { Icon(Icons.Default.Delete, stringResource(R.string.delete)) }
+                        IconButton({ forgetKey = k }) { Icon(Icons.Default.Delete, stringResource(R.string.delete)) }
                     }
                 }
                 item { Header(R.string.language) }
@@ -231,36 +242,29 @@ fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onBack: () -> Unit) {
     }
 }
 
-/** Очередь вопросов о ключах хостов: по одному диалогу. Доверие только кнопкой, закрытие = отказ. */
+/** Очередь вопросов о ключах хостов: по одному диалогу. Доверие только кнопкой, закрытие = отказ; изменённый ключ принять нельзя. */
 @Composable
 fun TrustDialogs(vm: MainViewModel) {
     val s by vm.state.collectAsState()
     val p = s.prompts.firstOrNull() ?: return
-    var confirm by remember(p.key) { mutableStateOf(false) }
     val danger = MaterialTheme.colorScheme.error
+    val (target, via) = routeOf(p.key)
+    val route = if (via == null) target else stringResource(R.string.trusted_via, target, via)
+    val role = stringResource(if (p.jump) R.string.role_jump else R.string.role_target)
     if (p.expected == null) {
         AlertDialog(
             onDismissRequest = vm::dismissPrompt,
             title = { Text(stringResource(R.string.trust_title)) },
-            text = { Text(stringResource(R.string.trust_text, p.host, p.fingerprint)) },
+            text = { Text(stringResource(R.string.trust_text, p.label, role, route, p.fingerprint)) },
             confirmButton = { TextButton({ vm.trust(p) }) { Text(stringResource(R.string.trust)) } },
-            dismissButton = { TextButton(vm::dismissPrompt) { Text(stringResource(R.string.cancel)) } },
-        )
-    } else if (!confirm) {
-        AlertDialog(
-            onDismissRequest = vm::dismissPrompt,
-            title = { Text(stringResource(R.string.changed_title), color = danger) },
-            text = { Text(stringResource(R.string.changed_text, p.host, p.expected, p.fingerprint)) },
-            confirmButton = { TextButton({ confirm = true }) { Text(stringResource(R.string.replace_key), color = danger) } },
             dismissButton = { TextButton(vm::dismissPrompt) { Text(stringResource(R.string.cancel)) } },
         )
     } else {
         AlertDialog(
             onDismissRequest = vm::dismissPrompt,
-            title = { Text(stringResource(R.string.replace_confirm_title), color = danger) },
-            text = { Text(stringResource(R.string.replace_confirm_text, p.host)) },
-            confirmButton = { TextButton({ vm.trust(p) }) { Text(stringResource(R.string.replace_yes), color = danger) } },
-            dismissButton = { TextButton(vm::dismissPrompt) { Text(stringResource(R.string.cancel)) } },
+            title = { Text(stringResource(R.string.changed_title), color = danger) },
+            text = { Text(stringResource(R.string.changed_text, p.label, role, route, p.expected, p.fingerprint)) },
+            confirmButton = { TextButton(vm::dismissPrompt) { Text(stringResource(R.string.ok)) } },
         )
     }
 }

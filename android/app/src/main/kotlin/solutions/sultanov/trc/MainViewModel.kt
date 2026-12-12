@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.trc_core.ImportedKey
 import uniffi.trc_core.KeyKind
 import uniffi.trc_core.KeySigner
 import uniffi.trc_core.MachineInfo
@@ -55,6 +56,13 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             val k = repo.keys().firstOrNull { it.hardware && it.name == keyName } ?: throw SshException.Failed(app.getString(R.string.err_no_key))
             return try { repo.sign(k.id, data) } catch (e: Exception) { throw SshException.Failed(e.message ?: e.toString()) }
         }
+
+        /** Расшифровывает импортированный ключ только когда ядро выбрало его для входа; экземпляр нигде не храним и не логируем. */
+        override fun load(keyName: String): ImportedKey {
+            val k = repo.keys().firstOrNull { !it.hardware && it.name == keyName } ?: throw SshException.Failed(app.getString(R.string.err_no_key))
+            val (pem, pass) = try { repo.loadSecret(k.id) } catch (e: Exception) { null } ?: throw SshException.Failed(app.getString(R.string.err_no_key))
+            return ImportedKey(pem, pass)
+        }
     }
 
     init {
@@ -90,20 +98,16 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun runPoll(id: String): Row {
         val st = _s.value
         if (st.keys.isEmpty()) return Row.Error(app.getString(R.string.err_no_key))
-        val keys = st.keys.mapNotNull { k ->
-            val kind = if (k.hardware) KeyKind.Hardware(Base64.getDecoder().decode(k.blob))
-            else (try { repo.loadSecret(k.id) } catch (e: Exception) { null })?.let { (pem, pass) -> KeyKind.Imported(pem, pass) }
-            kind?.let { PhoneKey(k.name, it) }
-        }
+        val keys = st.keys.map { k -> PhoneKey(k.name, if (k.hardware) KeyKind.Hardware(Base64.getDecoder().decode(k.blob)) else KeyKind.Imported) }
         return try {
             val r = poll(st.settings ?: "", id, keys, st.keys.firstOrNull { it.id == st.defaultKey }?.name, signer, st.fingerprints)
             if (r.online) Row.Online(r) else Row.Error(r.error)
         } catch (e: SshException.HostKeyUnknown) {
-            val p = TrustPrompt(hostKey(e.host, e.port.toInt()), e.host, e.fingerprint, null)
+            val p = TrustPrompt(e.trustKey, e.label, e.jump, e.fingerprint, null)
             enqueue(p)
             Row.Untrusted(p.key, false)
         } catch (e: SshException.HostKeyChanged) {
-            val p = TrustPrompt(hostKey(e.host, e.port.toInt()), e.host, e.got, e.expected)
+            val p = TrustPrompt(e.trustKey, e.label, e.jump, e.got, e.expected)
             enqueue(p)
             Row.Untrusted(p.key, true)
         } catch (e: Exception) {

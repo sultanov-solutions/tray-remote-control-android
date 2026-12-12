@@ -31,6 +31,9 @@ russh = { version = "0.66", default-features = false, features = [
 # Один runtime на процесс; потоков мало, время и сеть - всё, что нужно ядру
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time", "net", "io-util", "sync"] }
 
+# Стирание ключа и фразы-пароля из памяти после входа; уже в дереве зависимостей (через russh)
+zeroize = "1"
+
 [dev-dependencies]
 # Программный подписывающий для теста входа внешним ключом; уже в дереве зависимостей (через russh)
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }

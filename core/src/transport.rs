@@ -13,16 +13,20 @@ use russh::ChannelMsg;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
+use zeroize::Zeroizing;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const AUTH_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Ошибка транспорта; её же отдаём в Kotlin.
 #[derive(Debug, uniffi::Error)]
 pub enum SshError {
     /// Ключ хоста не известен: приложение показывает отпечаток и спрашивает, доверять ли.
-    HostKeyUnknown { host: String, port: u16, fingerprint: String },
+    /// `trust_key` - ключ в хранилище доверенных ("host:port" или "прыжок:порт>host:port"), `label` -
+    /// имя машины, чей это ключ, `jump` - это машина входа, а не цель.
+    HostKeyUnknown { label: String, trust_key: String, jump: bool, host: String, port: u16, fingerprint: String },
     /// Ключ хоста не совпал с ожидаемым; вход не выполнялся.
-    HostKeyChanged { host: String, port: u16, expected: String, got: String },
+    HostKeyChanged { label: String, trust_key: String, jump: bool, host: String, port: u16, expected: String, got: String },
     /// Всё остальное - готовая фраза для человека.
     Failed { text: String },
 }
@@ -45,9 +49,20 @@ fn failed(raw: &str) -> SshError {
 
 #[derive(Clone)]
 pub struct Target {
+    /// Название машины для диалогов.
+    pub label: String,
     pub host: String,
     pub port: u16,
     pub user: String,
+}
+
+/// Ключ отпечатка хоста в хранилище: прямое подключение - "host:port" (как раньше), через машину входа -
+/// "прыжок:порт>host:port", чтобы одинаковые адреса за разными прыжками не делили одно доверие.
+pub fn trust_key(t: &Target, via: Option<&Target>) -> String {
+    match via {
+        None => format!("{}:{}", t.host, t.port),
+        Some(j) => format!("{}:{}>{}:{}", j.host, j.port, t.host, t.port),
+    }
 }
 
 /// Подпись ключом в аппаратном хранилище: по данным отдаёт подпись ECDSA в DER (или текст ошибки).
@@ -57,7 +72,8 @@ pub type SignFn = Arc<dyn Fn(Vec<u8>) -> Result<Vec<u8>, String> + Send + Sync>;
 /// ключом ECDSA P-256, закрытая часть которого не покидает хранилище телефона.
 #[derive(Clone)]
 pub enum Auth {
-    Key { key: Vec<u8>, passphrase: Option<String> },
+    /// Секреты стираются из памяти при освобождении.
+    Key { key: Zeroizing<Vec<u8>>, passphrase: Option<Zeroizing<String>> },
     /// `public` - открытый ключ в бинарном виде SSH; подпись делает `sign`.
     External { public: Vec<u8>, sign: SignFn },
 }
@@ -127,9 +143,9 @@ fn config() -> Arc<client::Config> {
     Arc::new(client::Config { keepalive_interval: Some(Duration::from_secs(15)), keepalive_max: 3, ..Default::default() })
 }
 
-/// Рукопожатие по готовому потоку. Ключ хоста проверен до возврата; вход выполняется, только если
-/// `auth` задан (иначе соединение нужно лишь для чтения отпечатка).
-async fn handshake<S>(stream: S, t: &Target, auth: Option<&Auth>, expected: Option<String>) -> Result<Handle<Check>, SshError>
+/// Рукопожатие по готовому потоку. Ключ хоста проверен до возврата. `key` - ключ доверия этого хоста,
+/// `jump` - хост является машиной входа.
+async fn handshake<S>(stream: S, t: &Target, auth: &Auth, expected: Option<String>, key: &str, jump: bool) -> Result<Handle<Check>, SshError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -141,8 +157,8 @@ where
             return None;
         }
         Some(match expected {
-            None => SshError::HostKeyUnknown { host: t.host.clone(), port: t.port, fingerprint: got },
-            Some(e) => SshError::HostKeyChanged { host: t.host.clone(), port: t.port, expected: e.clone(), got },
+            None => SshError::HostKeyUnknown { label: t.label.clone(), trust_key: key.into(), jump, host: t.host.clone(), port: t.port, fingerprint: got },
+            Some(e) => SshError::HostKeyChanged { label: t.label.clone(), trust_key: key.into(), jump, host: t.host.clone(), port: t.port, expected: e.clone(), got },
         })
     };
     let handler = Check { expected: expected.clone(), seen: seen.clone() };
@@ -154,22 +170,27 @@ where
     if let Some(e) = host_err(&seen, &expected) {
         return Err(e);
     }
-    let Some(auth) = auth else { return Ok(handle) };
-    let res = match auth {
-        Auth::Key { key, passphrase } => {
-            let text = String::from_utf8(key.clone()).map_err(|_| bad_key())?;
-            let key = decode_secret_key(&text, passphrase.as_deref().filter(|p| !p.is_empty())).map_err(|_| bad_key())?;
-            let hash = if key.algorithm().is_rsa() { handle.best_supported_rsa_hash().await.map_err(|e| failed(&e.to_string()))?.flatten() } else { None };
-            handle.authenticate_publickey(t.user.clone(), PrivateKeyWithHashAlg::new(Arc::new(key), hash)).await.map_err(|e| e.to_string())
-        }
-        Auth::External { public, sign } => {
-            let key = russh::keys::ssh_key::PublicKey::from_bytes(public).map_err(|_| bad_key())?;
-            handle.authenticate_publickey_with(t.user.clone(), key, None, &mut External(sign.clone())).await.map_err(|e| match e {
-                SignErr::Send => "connection closed".to_string(),
-                SignErr::Sign(s) => s,
-            })
-        }
+    let attempt = async {
+        Ok::<_, SshError>(match auth {
+            Auth::Key { key, passphrase } => {
+                let text = std::str::from_utf8(key).map_err(|_| bad_key())?;
+                let key = decode_secret_key(text, passphrase.as_ref().map(|p| p.as_str()).filter(|p| !p.is_empty())).map_err(|_| bad_key())?;
+                let hash = if key.algorithm().is_rsa() { handle.best_supported_rsa_hash().await.map_err(|e| failed(&e.to_string()))?.flatten() } else { None };
+                handle.authenticate_publickey(t.user.clone(), PrivateKeyWithHashAlg::new(Arc::new(key), hash)).await.map_err(|e| e.to_string())
+            }
+            Auth::External { public, sign } => {
+                let key = russh::keys::ssh_key::PublicKey::from_bytes(public).map_err(|_| bad_key())?;
+                handle.authenticate_publickey_with(t.user.clone(), key, None, &mut External(sign.clone())).await.map_err(|e| match e {
+                    SignErr::Send => "connection closed".to_string(),
+                    SignErr::Sign(s) => s,
+                })
+            }
+        })
     };
+    let Ok(res) = tokio::time::timeout(AUTH_TIMEOUT, attempt).await else {
+        return Err(SshError::Failed { text: tr!("вход не завершился за {} с", "authentication did not finish within {} s", AUTH_TIMEOUT.as_secs()) });
+    };
+    let res = res?;
     match res {
         Ok(r) if r.success() => Ok(handle),
         Ok(_) => Err(failed("permission denied")),
@@ -203,20 +224,6 @@ fn dns_hint(e: &std::io::Error) -> String {
     }
 }
 
-/// Отпечаток ключа хоста (`SHA256:...`) без входа - для вопроса «доверять этой машине?».
-pub fn host_fingerprint(host: &str, port: u16) -> Result<String, SshError> {
-    let t = Target { host: host.into(), port, user: String::new() };
-    rt().block_on(async {
-        let s = tcp(&t).await?;
-        // ожидаемого отпечатка нет: рукопожатие гарантированно оборвётся на проверке ключа
-        match handshake(s, &t, None, None).await {
-            Err(SshError::HostKeyUnknown { fingerprint, .. }) => Ok(fingerprint),
-            Err(e) => Err(e),
-            Ok(_) => Err(failed("unexpected host key accepted")),
-        }
-    })
-}
-
 pub struct Output {
     pub code: i32,
     pub out: String,
@@ -235,20 +242,20 @@ impl Session {
         rt().block_on(async {
             let fp = known_fingerprint.map(str::to_string);
             let Some((jt, ja, jfp)) = jump else {
-                let h = handshake(tcp(target).await?, target, Some(auth), fp).await?;
+                let h = handshake(tcp(target).await?, target, auth, fp, &trust_key(target, None), false).await?;
                 return Ok(Session { handle: Some(h), jump: None });
             };
             let wrap = |e: SshError| match e {
                 SshError::Failed { text } => SshError::Failed { text: tr!("машина входа ({}): {text}", "jump host ({}): {text}", jt.host) },
                 e => e,
             };
-            let jh = handshake(tcp(jt).await?, jt, Some(ja), jfp.clone()).await.map_err(wrap)?;
+            let jh = handshake(tcp(jt).await?, jt, ja, jfp.clone(), &trust_key(jt, None), true).await.map_err(wrap)?;
             let ch = tokio::time::timeout(CONNECT_TIMEOUT, jh.channel_open_direct_tcpip(target.host.clone(), target.port as u32, "127.0.0.1", 0))
                 .await
                 .map_err(|_| failed("timed out"))
                 .and_then(|r| r.map_err(|e| failed(&e.to_string())))
                 .map_err(wrap)?;
-            let h = handshake(ch.into_stream(), target, Some(auth), fp).await?;
+            let h = handshake(ch.into_stream(), target, auth, fp, &trust_key(target, Some(jt)), false).await?;
             Ok(Session { handle: Some(h), jump: Some(jh) })
         })
     }

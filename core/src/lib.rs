@@ -50,13 +50,6 @@ pub fn set_language(code: String) {
     lang::set(&code);
 }
 
-/// Отпечаток ключа хоста (`SHA256:...`) для вопроса «доверять этой машине?»: соединяется, читает ключ,
-/// отключается, не входя.
-#[uniffi::export]
-pub fn host_fingerprint(host: String, port: u16) -> Result<String, transport::SshError> {
-    transport::host_fingerprint(&host, port)
-}
-
 /// Служба или контейнер на экране машины; `state`: у службы "on" / "starting" / "off", у контейнера - как у docker.
 #[derive(uniffi::Record)]
 pub struct NamedState {
@@ -86,8 +79,8 @@ pub struct PollResult {
 /// Ключ телефона для входа. Закрытая часть аппаратного ключа ядру недоступна: оно знает только открытую.
 #[derive(uniffi::Enum)]
 pub enum KeyKind {
-    /// Импортированный ключ (PEM / OpenSSH) с фразой-паролем или без.
-    Imported { pem: String, passphrase: Option<String> },
+    /// Импортированный ключ: сами секреты ядро берёт у `KeySigner::load`, только когда ключ выбран.
+    Imported,
     /// ECDSA P-256 в хранилище Android: `public_blob` - открытый ключ в бинарном виде SSH.
     Hardware { public_blob: Vec<u8> },
 }
@@ -98,10 +91,20 @@ pub struct PhoneKey {
     pub kind: KeyKind,
 }
 
-/// Подписывает аппаратным ключом `key_name`. Возвращает подпись ECDSA в DER (так её отдаёт Android).
+/// Секреты импортированного ключа. Никогда не логировать; не хранить дольше одного вызова `load`.
+#[derive(uniffi::Record)]
+pub struct ImportedKey {
+    pub pem: String,
+    pub passphrase: Option<String>,
+}
+
+/// Обратные вызовы приложения: подпись аппаратным ключом и ленивая выдача импортированного.
 #[uniffi::export(with_foreign)]
 pub trait KeySigner: Send + Sync {
+    /// Подписывает аппаратным ключом `key_name`. Возвращает подпись ECDSA в DER (так её отдаёт Android).
     fn sign(&self, key_name: String, data: Vec<u8>) -> Result<Vec<u8>, transport::SshError>;
+    /// Расшифровывает импортированный ключ `key_name`; зовётся только для ключа, выбранного для входа.
+    fn load(&self, key_name: String) -> Result<ImportedKey, transport::SshError>;
 }
 
 /// Открытая часть ключа для показа и `authorized_keys`: строка OpenSSH без комментария и отпечаток.
@@ -136,41 +139,56 @@ fn offline(error: String) -> PollResult {
 }
 
 /// Опрашивает машину `machine_id` из настроек. `fingerprints`: отпечатки ключей хостов по ключу
-/// `host:port` (у машины и у её машины входа). Ключ для машины: одноимённый ключ телефона, если в
+/// доверия (`transport::trust_key`): у машины "host:port" или "прыжок:порт>host:port" за машиной входа,
+/// у самой машины входа всегда "host:port". Машина входа, которой нет в настройках, - ошибка, а не прямое подключение. Ключ для машины: одноимённый ключ телефона, если в
 /// `identity` указано имя ключа из раздела `keys` настроек, иначе `default_key`; так же выбирается ключ
 /// машины входа (если она есть в настройках). Нет ключа - `online = false` с понятным текстом.
 /// Неизвестный или изменившийся ключ хоста - ошибка (вход не выполняется); прочие сбои - `online = false`.
 #[uniffi::export]
 pub fn poll(settings_text: String, machine_id: String, keys: Vec<PhoneKey>, default_key: Option<String>, signer: std::sync::Arc<dyn KeySigner>, fingerprints: std::collections::HashMap<String, String>) -> Result<PollResult, transport::SshError> {
     use transport::{Auth, Hop, Session, SshError, Target};
+    use zeroize::Zeroizing;
     let cfg = config::Config::from_text(&settings_text);
     let find = |id: &str| cfg.machines.iter().find(|m| m.id == id && !m.local);
     let m = find(&machine_id).ok_or_else(|| SshError::Failed { text: tr!("машины {machine_id} нет в настройках", "there is no machine {machine_id} in the settings") })?;
-    let auth_for = |id: &str| -> Option<Auth> {
+    let auth_for = |id: &str| -> Result<Option<Auth>, SshError> {
         let wanted = keys::tray_key_name(&settings_text, id);
-        let k = keys::pick(&keys, |k| &k.name, wanted.as_deref(), default_key.as_deref())?;
-        Some(match &k.kind {
-            KeyKind::Imported { pem, passphrase } => Auth::Key { key: pem.clone().into_bytes(), passphrase: passphrase.clone() },
+        let Some(k) = keys::pick(&keys, |k| &k.name, wanted.as_deref(), default_key.as_deref()) else { return Ok(None) };
+        Ok(Some(match &k.kind {
+            KeyKind::Imported => {
+                let ik = signer.load(k.name.clone())?;
+                Auth::Key { key: Zeroizing::new(ik.pem.into_bytes()), passphrase: ik.passphrase.map(Zeroizing::new) }
+            }
             KeyKind::Hardware { public_blob } => {
                 let (signer, name) = (signer.clone(), k.name.clone());
                 Auth::External { public: public_blob.clone(), sign: std::sync::Arc::new(move |data| signer.sign(name.clone(), data).map_err(|e| e.to_string())) }
             }
-        })
+        }))
     };
-    let target = |m: &config::Machine| Target { host: m.host.clone(), port: m.port, user: m.user.clone() };
-    let fp = |m: &config::Machine| fingerprints.get(&format!("{}:{}", m.host, m.port)).cloned();
+    let target = |m: &config::Machine| Target { label: m.label.clone(), host: m.host.clone(), port: m.port, user: m.user.clone() };
     let no_key = || tr!("нет ключа: создайте или импортируйте его на экране «Ключи»", "no key: create or import one on the Keys screen");
-    let Some(auth) = auth_for(&machine_id) else { return Ok(offline(no_key())) };
-    let jump: Option<Hop> = match find(&m.jump) {
-        _ if m.jump.is_empty() => None,
-        Some(j) => match auth_for(&j.id) {
-            Some(a) => Some((target(j), a, fp(j))),
+    // машины входа нет в настройках (или это local): не подключаемся напрямую втихую
+    let jm = match find(&m.jump) {
+        _ if m.jump.is_empty() => match keys::raw_jump(&settings_text, &machine_id) {
+            // `config` стёр непригодную машину входа
+            Some(raw) => return Ok(offline(tr!("машина входа «{}» не найдена в настройках", "jump host \"{}\" is not in the settings", raw))),
+            None => None,
+        },
+        Some(j) => Some(j),
+        None => return Ok(offline(tr!("машина входа «{}» не найдена в настройках", "jump host \"{}\" is not in the settings", m.jump))),
+    };
+    let tm = target(m);
+    let jt = jm.map(target);
+    let fp = |t: &Target, via: Option<&Target>| fingerprints.get(&transport::trust_key(t, via)).cloned();
+    let Some(auth) = auth_for(&machine_id)? else { return Ok(offline(no_key())) };
+    let jump: Option<Hop> = match (jm, &jt) {
+        (Some(j), Some(jt)) => match auth_for(&j.id)? {
+            Some(a) => Some((jt.clone(), a, fp(jt, None))),
             None => return Ok(offline(no_key())),
         },
-        // машины входа нет в настройках: как раньше, идём напрямую
-        None => None,
+        _ => None,
     };
-    let session = match Session::connect(&target(m), &auth, fp(m).as_deref(), jump.as_ref()) {
+    let session = match Session::connect(&tm, &auth, fp(&tm, jt.as_ref()).as_deref(), jump.as_ref()) {
         Ok(s) => s,
         Err(SshError::Failed { text }) => return Ok(offline(text)),
         Err(e) => return Err(e),
@@ -196,6 +214,34 @@ mod api_tests {
         assert!(s.problems.is_empty());
         assert_eq!(s.machines.iter().filter(|m| !m.local).map(|m| m.id.as_str()).collect::<Vec<_>>(), ["dev"]);
         assert!(super::parse_settings("{".into()).machines.is_empty());
+    }
+
+    struct NoKeys;
+    impl crate::KeySigner for NoKeys {
+        fn sign(&self, _: String, _: Vec<u8>) -> Result<Vec<u8>, crate::transport::SshError> {
+            unreachable!()
+        }
+        fn load(&self, _: String) -> Result<crate::ImportedKey, crate::transport::SshError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn dangling_jump_fails_closed() {
+        crate::lang::pin("en");
+        let t = |jump: &str| format!(r#"{{ "machines": {{ "dev": {{ "host": "10.0.0.2", "user": "u", "jump": "{jump}" }}, "me": {{ "local": true }} }} }}"#);
+        for jump in ["nope", "me"] {
+            let r = super::poll(t(jump), "dev".into(), vec![], None, std::sync::Arc::new(NoKeys), Default::default()).unwrap();
+            assert!(!r.online && r.error.contains("is not in the settings") && r.error.contains(jump), "{}", r.error);
+        }
+    }
+
+    #[test]
+    fn trust_key_follows_route() {
+        use crate::transport::{trust_key, Target};
+        let t = |h: &str| Target { label: String::new(), host: h.into(), port: 22, user: String::new() };
+        assert_eq!(trust_key(&t("10.0.0.5"), None), "10.0.0.5:22");
+        assert_eq!(trust_key(&t("10.0.0.5"), Some(&t("gate"))), "gate:22>10.0.0.5:22");
     }
 
     #[test]
