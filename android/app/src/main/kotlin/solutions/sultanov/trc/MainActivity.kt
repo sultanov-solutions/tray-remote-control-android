@@ -32,9 +32,13 @@ class MainActivity : ComponentActivity() {
                 val vm: MainViewModel = viewModel()
                 val nav = rememberNavController()
                 NavHost(nav, startDestination = "machines") {
-                    composable("machines") { MachinesScreen(vm, { nav.navigate("machine/${Uri.encode(it)}") }, { nav.navigate("settings") }, { nav.navigate("keys") }) }
-                    composable("machine/{id}") { MachineScreen(vm, it.arguments?.getString("id").orEmpty()) { nav.popBackStack() } }
-                    composable("settings") { SettingsScreen(vm, { nav.navigate("keys") }, { vm.pairReset(); nav.navigate("import") }) { nav.popBackStack() } }
+                    composable("machines") { MachinesScreen(vm, { nav.navigate("machine/${Uri.encode(it)}") }, { nav.navigate("edit?id=${it?.let(Uri::encode).orEmpty()}") }, { nav.navigate("settings") }, { nav.navigate("keys") }, { nav.navigate("import") }) }
+                    composable("machine/{id}") {
+                        val id = it.arguments?.getString("id").orEmpty()
+                        MachineScreen(vm, id, { nav.navigate("edit?id=${Uri.encode(id)}") }) { nav.popBackStack() }
+                    }
+                    composable("edit?id={id}") { MachineSettingsScreen(vm, it.arguments?.getString("id")?.ifEmpty { null }, { nav.popBackStack("machines", false) }) { nav.popBackStack() } }
+                    composable("settings") { SettingsScreen(vm, { nav.navigate("keys") }, { vm.pairReset(); nav.navigate("import") }, { nav.navigate("import") }) { nav.popBackStack() } }
                     composable("import") { ImportScreen(vm, { nav.popBackStack() }) { nav.popBackStack("machines", false) } }
                     composable("keys") { KeysScreen(vm) { nav.popBackStack() } }
                 }

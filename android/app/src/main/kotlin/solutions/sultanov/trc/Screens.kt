@@ -2,7 +2,9 @@ package solutions.sultanov.trc
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +21,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -27,6 +31,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,18 +58,20 @@ private val Green = Color(0xFF2E9E4F)
 
 /** Кнопка импорта настроек (системный выбор файла); общая для «Машин» и «Настроек». */
 @Composable
-private fun ImportHost(vm: MainViewModel, content: @Composable (importSettings: () -> Unit) -> Unit) {
-    val pickSettings = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> u?.let { vm.importSettings(it) } }
+private fun ImportHost(vm: MainViewModel, onPreview: () -> Unit, content: @Composable (importSettings: () -> Unit) -> Unit) {
+    val pickSettings = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> u?.let { vm.importSettings(it, onPreview) } }
     content { pickSettings.launch(arrayOf("*/*")) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onSettings: () -> Unit, onKeys: () -> Unit) {
+fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onEdit: (String?) -> Unit, onSettings: () -> Unit, onKeys: () -> Unit, onPreview: () -> Unit) {
     val s by vm.state.collectAsState()
     var menu by remember { mutableStateOf(false) }
-    ImportHost(vm) { importSettings ->
-        Scaffold(topBar = {
+    ImportHost(vm, onPreview) { importSettings ->
+        Scaffold(floatingActionButton = {
+            FloatingActionButton({ onEdit(null) }) { Icon(Icons.Default.Add, stringResource(R.string.add_machine)) }
+        }, topBar = {
             TopAppBar(title = { Text(stringResource(R.string.app_label)) }, actions = {
                 IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.menu)) }
                 DropdownMenu(menu, { menu = false }) {
@@ -80,7 +87,7 @@ fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onSettings: () -
                             item { Empty(stringResource(if (s.settings == null) R.string.empty_settings else R.string.empty_machines), R.string.import_settings, importSettings) }
                         s.keys.isEmpty() -> item { Empty(stringResource(R.string.empty_key), R.string.open_keys, onKeys) }
                         else -> items(s.machines, key = { it.id }) { m ->
-                            MachineRow(m.label, s.rows[m.id] ?: Row.Polling) { onOpen(m.id) }
+                            MachineRow(m.label, s.rows[m.id] ?: Row.Polling, { onEdit(m.id) }) { onOpen(m.id) }
                             HorizontalDivider()
                         }
                     }
@@ -116,14 +123,15 @@ private fun rowError(row: Row): String? = when (row) {
 }
 
 @Composable
-private fun MachineRow(label: String, row: Row, onClick: () -> Unit) {
+@OptIn(ExperimentalFoundationApi::class)
+private fun MachineRow(label: String, row: Row, onLong: () -> Unit, onClick: () -> Unit) {
     val err = rowError(row)
     val dot = when {
         err != null -> MaterialTheme.colorScheme.error
         row is Row.Online -> Green
         else -> MaterialTheme.colorScheme.outline
     }
-    LRow(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    LRow(Modifier.fillMaxWidth().combinedClickable(onLongClick = onLong, onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(12.dp).background(dot, CircleShape))
         Spacer(Modifier.width(16.dp))
         Column {
@@ -138,12 +146,14 @@ private fun MachineRow(label: String, row: Row, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MachineScreen(vm: MainViewModel, id: String, onBack: () -> Unit) {
+fun MachineScreen(vm: MainViewModel, id: String, onEdit: () -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
     val label = s.machines.firstOrNull { it.id == id }?.label ?: id
     val row = s.rows[id] ?: Row.Polling
     Scaffold(topBar = {
-        TopAppBar(title = { Text(label) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } })
+        TopAppBar(title = { Text(label) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } }, actions = {
+            IconButton(onEdit) { Icon(Icons.Default.Settings, stringResource(R.string.machine_settings)) }
+        })
     }) { pad ->
         val err = rowError(row)
         PullToRefreshBox(row is Row.Polling, { vm.poll(id) }, Modifier.padding(pad).fillMaxSize()) {
@@ -202,7 +212,7 @@ private fun Fact(name: String, value: String) = LRow(Modifier.fillMaxWidth(), ho
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onPair: () -> Unit, onBack: () -> Unit) {
+fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onPair: () -> Unit, onPreview: () -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
     var forgetKey by remember { mutableStateOf<String?>(null) }
     forgetKey?.let { k ->
@@ -214,7 +224,7 @@ fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onPair: () -> Unit, on
             dismissButton = { TextButton({ forgetKey = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
-    ImportHost(vm) { importSettings ->
+    ImportHost(vm, onPreview) { importSettings ->
         Scaffold(topBar = {
             TopAppBar(title = { Text(stringResource(R.string.settings)) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } })
         }) { pad ->

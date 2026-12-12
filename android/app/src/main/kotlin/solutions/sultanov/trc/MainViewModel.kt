@@ -12,15 +12,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.trc_core.EditException
 import uniffi.trc_core.ImportedKey
 import uniffi.trc_core.KeyKind
 import uniffi.trc_core.KeySigner
+import uniffi.trc_core.MachineEdit
 import uniffi.trc_core.MachineInfo
+import uniffi.trc_core.MergeResult
 import uniffi.trc_core.PairException
 import uniffi.trc_core.PairHost
 import uniffi.trc_core.PairPreview
 import uniffi.trc_core.PhoneKey
 import uniffi.trc_core.PollResult
+import uniffi.trc_core.machineDelete
+import uniffi.trc_core.machineGet
+import uniffi.trc_core.machinePut
+import uniffi.trc_core.mergeSettings
 import uniffi.trc_core.SshException
 import uniffi.trc_core.pairOpen as corePairOpen
 import uniffi.trc_core.parseSettings
@@ -51,8 +58,22 @@ data class UiState(
 /** Хост из QR для показа; `conflict` - уже доверенное другое значение (тогда отпечатки из QR не импортируются). */
 data class PlannedHost(val host: PairHost, val conflict: String?)
 
-/** Расшифрованный QR и что из него будет сделано при импорте; `add` - новые значения доверенных по ключу доверия. */
-data class PairPlan(val preview: PairPreview, val hosts: List<PlannedHost>, val add: Map<String, String>)
+/**
+ * Что будет сделано при импорте (QR или файл): слияние с машинами телефона. `pv` - расшифрованный QR (у файла нет),
+ * `deletedIds` - машины, удалённые на телефоне раньше (вернуть можно галочкой, `alsoAdd`), `add` - новые значения
+ * доверенных отпечатков (только для добавляемых машин).
+ */
+data class PairPlan(
+    val imported: String,
+    val pv: PairPreview?,
+    val merge: MergeResult,
+    val deletedIds: List<String>,
+    val alsoAdd: Set<String>,
+    val labels: Map<String, String>,
+    val problems: List<String>,
+    val hosts: List<PlannedHost>,
+    val add: Map<String, String>,
+)
 
 /** Импорт по QR. До `pairImport` ничего не сохраняется. `text` - прочитанный QR (ждём код), `plan` - расшифровано. */
 data class PairState(val text: String? = null, val wrong: Int = 0, val busy: Boolean = false, val error: String? = null, val plan: PairPlan? = null)
@@ -94,11 +115,36 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun reloadKeys() = _s.update { it.copy(keys = repo.keys(), defaultKey = repo.defaultKeyId()) }
 
-    private fun applySettings(text: String?) {
+    /** `keepRows`: после правки одной машины остальные строки не сбрасываются. */
+    private fun applySettings(text: String?, keepRows: Boolean = false) {
         val sum = text?.let { parseSettings(it) }
         // `local` - этот компьютер, на телефоне его нет
-        _s.update { it.copy(settings = text, machines = sum?.machines?.filter { m -> !m.local } ?: emptyList(), problems = sum?.problems ?: emptyList(), rows = emptyMap()) }
+        val machines = sum?.machines?.filter { m -> !m.local } ?: emptyList()
+        _s.update { it.copy(settings = text, machines = machines, problems = sum?.problems ?: emptyList(), rows = if (keepRows) it.rows.filterKeys { k -> machines.any { m -> m.id == k } } else emptyMap()) }
     }
+
+    fun machineEdit(id: String): MachineEdit = machineGet(_s.value.settings ?: "", id)
+
+    /** Сохраняет новую (`old` = null) или правленую машину; возвращает текст ошибки проверки или null. */
+    fun saveMachine(old: String?, e: MachineEdit): String? {
+        val text = try { machinePut(_s.value.settings ?: "", old, e) } catch (x: EditException.Failed) { return x.text }
+        repo.saveSettings(text)
+        // создание или возврат машины с этим id отменяет «удалена на телефоне»
+        repo.setDeletedIds(repo.deletedIds() - e.id.trim())
+        applySettings(text, keepRows = true)
+        poll(e.id.trim())
+        return null
+    }
+
+    fun deleteMachine(id: String) {
+        val text = machineDelete(_s.value.settings ?: "", id)
+        repo.saveSettings(text)
+        repo.setDeletedIds(repo.deletedIds() + id)
+        applySettings(text, keepRows = true)
+    }
+
+    /** Ключи для выпадающего списка машины: имена ключей телефона. */
+    fun keyNames(): List<String> = _s.value.keys.map { it.name }
 
     fun refreshAll() = _s.value.machines.forEach { poll(it.id) }
 
@@ -151,13 +197,12 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         _s.update { it.copy(fingerprints = repo.fingerprints()) }
     }
 
-    fun importSettings(uri: Uri) = viewModelScope.launch {
+    /** Файл настроек: тот же экран предпросмотра, что и у QR; сохраняется только по «Импорт». */
+    fun importSettings(uri: Uri, onReady: () -> Unit) = viewModelScope.launch {
         val text = withContext(Dispatchers.IO) { readText(uri) }
         if (text == null || parseSettings(text).machines.none { !it.local }) return@launch toast(R.string.msg_settings_bad)
-        withContext(Dispatchers.IO) { repo.saveSettings(text) }
-        applySettings(text)
-        refreshAll()
-        toast(R.string.msg_settings_ok)
+        _p.value = PairState(plan = plan(text, null, emptySet()))
+        onReady()
     }
 
     fun pairReset() { _p.value = PairState() }
@@ -180,7 +225,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val pv = withContext(Dispatchers.Default) { corePairOpen(text, code) }
-                _p.update { it.copy(busy = false, plan = plan(pv)) }
+                _p.update { it.copy(busy = false, plan = plan(pv.settings, pv, emptySet())) }
             } catch (e: PairException.WrongCode) {
                 _p.update { it.copy(busy = false, wrong = it.wrong + 1, error = e.text) }
             } catch (e: PairException.Failed) {
@@ -191,28 +236,42 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun plan(pv: PairPreview): PairPlan {
-        val work = HashMap(_s.value.fingerprints)
-        val hosts = pv.hosts.map { h ->
+    private fun plan(imported: String, pv: PairPreview?, alsoAdd: Set<String>): PairPlan {
+        val st = _s.value
+        val deleted = repo.deletedIds().toList()
+        val m = mergeSettings(st.settings ?: "", imported, deleted, alsoAdd.toList())
+        val sum = parseSettings(imported)
+        // отпечатки из QR - только для добавляемых машин: у оставшихся машин маршрут телефона, компьютерный отпечаток к ним может не относиться
+        val work = HashMap(st.fingerprints)
+        val hosts = pv?.hosts.orEmpty().filter { it.machineId in m.added }.map { h ->
             val merged = mergeTrust(work[h.trustKey], h.fingerprints)
             if (merged == null) PlannedHost(h, work[h.trustKey]) else { work[h.trustKey] = merged; PlannedHost(h, null) }
         }
-        return PairPlan(pv, hosts, work.filter { (k, v) -> _s.value.fingerprints[k] != v })
+        val ids = if (alsoAdd.isEmpty()) m.deletedBefore else mergeSettings(st.settings ?: "", imported, deleted, emptyList()).deletedBefore
+        return PairPlan(imported, pv, m, ids, alsoAdd, sum.machines.associate { it.id to it.label }, sum.problems, hosts, work.filter { (k, v) -> st.fingerprints[k] != v })
     }
 
-    /** Подтверждённый импорт: настройки заменяются целиком, отпечатки без конфликтов добавляются, машины опрашиваются заново. */
+    /** Галочка «вернуть» у машины, удалённой на телефоне раньше. */
+    fun pairToggle(id: String) {
+        val p = _p.value.plan ?: return
+        val also = if (id in p.alsoAdd) p.alsoAdd - id else p.alsoAdd + id
+        _p.update { it.copy(plan = plan(p.imported, p.pv, also)) }
+    }
+
+    /** Подтверждённый импорт: новые машины вливаются в список телефона (версия телефона не меняется), отпечатки без конфликтов добавляются. */
     fun pairImport() = viewModelScope.launch {
         val plan = _p.value.plan ?: return@launch
         try {
             withContext(Dispatchers.IO) {
-                repo.saveSettings(plan.preview.settings)
+                repo.saveSettings(plan.merge.text)
+                repo.setDeletedIds(repo.deletedIds() - plan.merge.added.toSet())
                 plan.add.forEach { (k, v) -> repo.trust(k, v) }
             }
         } catch (e: Exception) {
             return@launch toast(e.message ?: e.toString())
         }
         _s.update { it.copy(fingerprints = repo.fingerprints()) }
-        applySettings(plan.preview.settings)
+        applySettings(plan.merge.text)
         refreshAll()
         pairReset()
         toast(R.string.msg_settings_ok)

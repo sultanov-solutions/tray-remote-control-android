@@ -40,6 +40,12 @@ class Repo(ctx: Context) {
         check(tmp.renameTo(settingsFile)) { "rename failed" }
     }
 
+    private val metaPrefs = ctx.getSharedPreferences("trc_settings_meta", Context.MODE_PRIVATE)
+
+    /** Id машин, удалённых на телефоне: импорт не возвращает их сам, а спрашивает. */
+    fun deletedIds(): Set<String> = metaPrefs.getStringSet("deleted", emptySet())?.toSet() ?: emptySet()
+    fun setDeletedIds(ids: Set<String>) = metaPrefs.edit().putStringSet("deleted", ids).apply()
+
     fun fingerprints(): Map<String, String> = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
     fun trust(key: String, fingerprint: String) = prefs.edit().putString(key, fingerprint).apply()
     fun forget(key: String) = prefs.edit().remove(key).apply()

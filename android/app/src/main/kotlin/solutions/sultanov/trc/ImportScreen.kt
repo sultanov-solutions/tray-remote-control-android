@@ -14,6 +14,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,10 +24,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -220,17 +223,39 @@ private fun CodeStep(vm: MainViewModel, p: PairState, modifier: Modifier) {
 
 @Composable
 private fun PreviewStep(vm: MainViewModel, plan: PairPlan, onDone: () -> Unit, modifier: Modifier) {
-    val pv = plan.preview
+    val pv = plan.pv
+    val m = plan.merge
     val conflicts = plan.hosts.count { it.conflict != null }
+    fun name(id: String) = plan.labels[id]?.takeIf { it.isNotBlank() && it != id }?.let { "$it ($id)" } ?: id
     LazyColumn(modifier, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { Text(stringResource(R.string.pair_summary, pv.machines.size, pv.machines.size, plan.hosts.sumOf { h -> if (h.conflict == null) h.host.fingerprints.size else 0 }), style = MaterialTheme.typography.titleMedium) }
-        item { Text(stringResource(R.string.pair_from, pv.from.ifEmpty { "?" }, if (pv.ageS < 60uL) stringResource(R.string.pair_age_now) else stringResource(R.string.pair_age_min, (pv.ageS / 60uL).toInt())), style = MaterialTheme.typography.bodySmall) }
-        item { Text(stringResource(R.string.pair_replace_note), style = MaterialTheme.typography.bodySmall) }
-        if (pv.problems.isNotEmpty()) item { Problems(pv.problems) }
-        if (pv.dropped > 0u) item { Text(stringResource(R.string.pair_dropped, pv.dropped.toInt()), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        item { Text(stringResource(R.string.import_counts, m.added.size, m.kept.size), style = MaterialTheme.typography.titleMedium) }
+        if (pv != null) item { Text(stringResource(R.string.pair_from, pv.from.ifEmpty { "?" }, if (pv.ageS < 60uL) stringResource(R.string.pair_age_now) else stringResource(R.string.pair_age_min, (pv.ageS / 60uL).toInt())), style = MaterialTheme.typography.bodySmall) }
+        item { Text(stringResource(R.string.import_note), style = MaterialTheme.typography.bodySmall) }
+        if (plan.problems.isNotEmpty()) item { Problems(plan.problems) }
+        if (pv != null && pv.dropped > 0u) item { Text(stringResource(R.string.pair_dropped, pv.dropped.toInt()), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        if (m.added.isNotEmpty()) {
+            item { Header(R.string.import_new) }
+            items(m.added.filter { it !in plan.alsoAdd }) { Text(name(it)) }
+        }
+        if (m.kept.isNotEmpty()) {
+            item { Header(R.string.import_kept) }
+            items(m.kept) { Text(name(it)) }
+        }
+        if (plan.deletedIds.isNotEmpty()) {
+            item { Header(R.string.import_deleted) }
+            item { Text(stringResource(R.string.import_deleted_hint), style = MaterialTheme.typography.bodySmall) }
+            items(plan.deletedIds) { id ->
+                Row(Modifier.fillMaxWidth().clickable { vm.pairToggle(id) }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(id in plan.alsoAdd, { vm.pairToggle(id) })
+                    Text(name(id))
+                }
+            }
+        }
         if (conflicts > 0) item { Text(stringResource(R.string.pair_conflicts, conflicts), color = MaterialTheme.colorScheme.error) }
+        if (pv != null) {
         // каждый хост со всеми отпечатками: подсаженный отпечаток должен быть виден до импорта
         item { Header(R.string.pair_hosts) }
+        item { Text(stringResource(R.string.pair_hosts_note), style = MaterialTheme.typography.bodySmall) }
         if (plan.hosts.isEmpty()) item { Text(stringResource(R.string.pair_no_hosts), style = MaterialTheme.typography.bodySmall) }
         plan.hosts.forEach { ph ->
             item {
@@ -246,9 +271,10 @@ private fun PreviewStep(vm: MainViewModel, plan: PairPlan, onDone: () -> Unit, m
                 }
             }
         }
+        }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button({ vm.pairImport(); onDone() }, enabled = pv.machines.isNotEmpty()) { Text(stringResource(R.string.pair_import)) }
+                Button({ vm.pairImport(); onDone() }, enabled = m.added.isNotEmpty()) { Text(stringResource(R.string.pair_import)) }
                 OutlinedButton({ vm.pairReset() }) { Text(stringResource(R.string.cancel)) }
             }
         }
