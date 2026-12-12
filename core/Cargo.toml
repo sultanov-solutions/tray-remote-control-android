@@ -21,6 +21,7 @@ cli = ["uniffi/cli"]
 [dependencies]
 uniffi = "0.33"
 sys-locale = "0.3"
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [profile.release]
 opt-level = "z"      # размер важнее скорости
