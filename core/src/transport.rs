@@ -10,8 +10,10 @@ use crate::poll;
 use russh::client::{self, Handle};
 use russh::keys::{decode_secret_key, ssh_key::HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::ChannelMsg;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use zeroize::Zeroizing;
 
@@ -230,47 +232,255 @@ pub struct Output {
     pub err: String,
 }
 
-/// Открытая сессия. Закрывается через `close()` или при Drop.
+/// Соединение с машиной; закрывается при освобождении (в фоне: Drop может случиться где угодно).
+struct Link(Option<Handle<Check>>);
+
+impl std::ops::Deref for Link {
+    type Target = Handle<Check>;
+    fn deref(&self) -> &Handle<Check> {
+        self.0.as_ref().expect("link")
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            rt().spawn(async move {
+                let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+            });
+        }
+    }
+}
+
+/// Соединение с целью и (если есть) с машиной-прыжком; прыжок общий для всех машин за ним.
+struct Conn {
+    link: Link,
+    // держит общий прыжок живым, пока жива эта сессия
+    _jump: Option<Arc<Link>>,
+}
+
+/// Выдаёт данные входа в момент подключения: ключ телефона не лежит в памяти, пока соединения нет.
+pub type AuthFn = Arc<dyn Fn() -> Result<Auth, SshError> + Send + Sync>;
+
+/// Одна ступень маршрута для пула: `key` - всё, от чего зависит соединение (машина, адрес, ключ,
+/// ожидаемый отпечаток); при любом отличии пул не отдаёт чужое соединение.
+#[derive(Clone)]
+pub struct Leg {
+    pub key: String,
+    pub target: Target,
+    pub fp: Option<String>,
+    pub auth: AuthFn,
+}
+
+#[derive(Clone)]
+pub struct Route {
+    pub leg: Leg,
+    pub jump: Option<Leg>,
+}
+
+type Dial = Box<dyn Fn() -> Result<Conn, SshError> + Send + Sync>;
+
+/// Сессия: одно соединение, по которому открываются каналы. Из пула приходит общей (`Arc`);
+/// закрывается, когда её отпустили все и пул тоже.
 pub struct Session {
-    handle: Option<Handle<Check>>,
-    // машина-прыжок живёт, пока жива сессия через неё
-    jump: Option<Handle<Check>>,
+    conn: Mutex<Arc<Conn>>,
+    /// Как подключиться заново, если соединение умерло (только у сессий из пула).
+    redial: Option<Dial>,
+    redial_lock: Mutex<()>,
+    dead: AtomicBool,
+    used: Mutex<Instant>,
+}
+
+const POOL_MAX: usize = 16;
+static IDLE_MS: AtomicU64 = AtomicU64::new(300_000);
+static POOL: Mutex<BTreeMap<String, Arc<Session>>> = Mutex::new(BTreeMap::new());
+static JUMPS: Mutex<BTreeMap<String, (Arc<Link>, Instant)>> = Mutex::new(BTreeMap::new());
+
+/// Через сколько без использования закрывать соединение пула (по умолчанию 5 минут).
+pub fn set_idle_timeout(d: Duration) {
+    IDLE_MS.store(d.as_millis() as u64, Ordering::Relaxed);
+}
+
+fn idle() -> Duration {
+    Duration::from_millis(IDLE_MS.load(Ordering::Relaxed))
+}
+
+/// Закрывает всё, что простаивает или умерло, раз в секунду (поток запускается при первом входе).
+fn start_reaper() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        rt().spawn(async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let idle = idle();
+                // соединение, которое держит терминал или операция (счётчик больше 1), не трогаем
+                POOL.lock().unwrap().retain(|_, s| !s.dead() && (Arc::strong_count(s) > 1 || s.used.lock().unwrap().elapsed() < idle));
+                JUMPS.lock().unwrap().retain(|_, (l, at)| !l.is_closed() && (Arc::strong_count(l) > 1 || at.elapsed() < idle));
+            }
+        });
+    });
+}
+
+/// Закрывает все соединения пула (приложение ушло в фон). Занятые операцией закроются по её окончании.
+pub fn close_all() {
+    POOL.lock().unwrap().clear();
+    JUMPS.lock().unwrap().clear();
+}
+
+/// Забывает соединения машины (изменились её настройки, ключ или доверенный отпечаток).
+pub fn forget(machine_id: &str) {
+    let prefix = format!("{machine_id}|");
+    POOL.lock().unwrap().retain(|k, _| !k.starts_with(&prefix));
+    JUMPS.lock().unwrap().retain(|k, _| !k.starts_with(&prefix));
+}
+
+fn wrap_jump(jt: &Target, e: SshError) -> SshError {
+    match e {
+        SshError::Failed { text } => SshError::Failed { text: crate::ptr!("phone.jump_failed", host = jt.host, text = text) },
+        e => e,
+    }
+}
+
+/// Вход на машину-прыжок.
+async fn jump_link(jt: &Target, ja: &Auth, jfp: Option<String>) -> Result<Link, SshError> {
+    let h = handshake(tcp(jt).await?, jt, ja, jfp, &trust_key(jt, None), true).await.map_err(|e| wrap_jump(jt, e))?;
+    Ok(Link(Some(h)))
+}
+
+/// Вход на цель через туннель машины-прыжка.
+async fn via_jump(jh: &Link, jt: &Target, target: &Target, auth: &Auth, fp: Option<String>) -> Result<Link, SshError> {
+    let ch = tokio::time::timeout(CONNECT_TIMEOUT, jh.channel_open_direct_tcpip(target.host.clone(), target.port as u32, "127.0.0.1", 0))
+        .await
+        .map_err(|_| failed("timed out"))
+        .and_then(|r| r.map_err(|e| failed(&e.to_string())))
+        .map_err(|e| wrap_jump(jt, e))?;
+    Ok(Link(Some(handshake(ch.into_stream(), target, auth, fp, &trust_key(target, Some(jt)), false).await?)))
+}
+
+/// Соединение с машиной-прыжком из пула или новое. Ключ хоста проверяется при каждом новом входе.
+fn jump_get(j: &Leg) -> Result<Arc<Link>, SshError> {
+    if let Some((l, at)) = JUMPS.lock().unwrap().get_mut(&j.key).filter(|(l, _)| !l.is_closed()) {
+        *at = Instant::now();
+        return Ok(l.clone());
+    }
+    let auth = (j.auth)()?;
+    let l = Arc::new(rt().block_on(jump_link(&j.target, &auth, j.fp.clone()))?);
+    let mut p = JUMPS.lock().unwrap();
+    if p.len() >= POOL_MAX {
+        if let Some(old) = p.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| k.clone()) {
+            p.remove(&old);
+        }
+    }
+    p.insert(j.key.clone(), (l.clone(), Instant::now()));
+    start_reaper();
+    Ok(l)
+}
+
+fn dial_route(r: &Route) -> Result<Conn, SshError> {
+    let auth = (r.leg.auth)()?;
+    let t = &r.leg.target;
+    match &r.jump {
+        None => Ok(Conn { link: Link(Some(rt().block_on(async { handshake(tcp(t).await?, t, &auth, r.leg.fp.clone(), &trust_key(t, None), false).await })?)), _jump: None }),
+        Some(j) => {
+            let jh = jump_get(j)?;
+            let link = rt().block_on(via_jump(&jh, &j.target, t, &auth, r.leg.fp.clone()))?;
+            Ok(Conn { link, _jump: Some(jh) })
+        }
+    }
 }
 
 impl Session {
+    fn new(conn: Conn, redial: Option<Dial>) -> Session {
+        Session { conn: Mutex::new(Arc::new(conn)), redial, redial_lock: Mutex::new(()), dead: AtomicBool::new(false), used: Mutex::new(Instant::now()) }
+    }
+
+    fn dead(&self) -> bool {
+        self.dead.load(Ordering::Relaxed) || self.conn.lock().unwrap().link.is_closed()
+    }
+
+    /// Соединение без пула (тесты транспорта): подключается как есть, переподключения нет.
     pub fn connect(target: &Target, auth: &Auth, known_fingerprint: Option<&str>, jump: Option<&Hop>) -> Result<Session, SshError> {
         rt().block_on(async {
             let fp = known_fingerprint.map(str::to_string);
             let Some((jt, ja, jfp)) = jump else {
                 let h = handshake(tcp(target).await?, target, auth, fp, &trust_key(target, None), false).await?;
-                return Ok(Session { handle: Some(h), jump: None });
+                return Ok(Session::new(Conn { link: Link(Some(h)), _jump: None }, None));
             };
-            let wrap = |e: SshError| match e {
-                SshError::Failed { text } => SshError::Failed { text: crate::ptr!("phone.jump_failed", host = jt.host, text = text) },
-                e => e,
-            };
-            let jh = handshake(tcp(jt).await?, jt, ja, jfp.clone(), &trust_key(jt, None), true).await.map_err(wrap)?;
-            let ch = tokio::time::timeout(CONNECT_TIMEOUT, jh.channel_open_direct_tcpip(target.host.clone(), target.port as u32, "127.0.0.1", 0))
-                .await
-                .map_err(|_| failed("timed out"))
-                .and_then(|r| r.map_err(|e| failed(&e.to_string())))
-                .map_err(wrap)?;
-            let h = handshake(ch.into_stream(), target, auth, fp, &trust_key(target, Some(jt)), false).await?;
-            Ok(Session { handle: Some(h), jump: Some(jh) })
+            let jh = jump_link(jt, ja, jfp.clone()).await?;
+            let link = via_jump(&jh, jt, target, auth, fp).await?;
+            Ok(Session::new(Conn { link, _jump: Some(Arc::new(jh)) }, None))
         })
+    }
+
+    /// Сессия машины из пула, если для этого маршрута (машина, адрес, ключ, отпечатки) есть живая;
+    /// иначе новое подключение с проверкой ключа хоста и помещение в пул.
+    pub fn open(route: Route) -> Result<Arc<Session>, SshError> {
+        let key = match &route.jump {
+            Some(j) => format!("{}>{}", route.leg.key, j.key),
+            None => route.leg.key.clone(),
+        };
+        let live = |p: &BTreeMap<String, Arc<Session>>| p.get(&key).filter(|s| !s.dead()).map(|s| {
+            *s.used.lock().unwrap() = Instant::now();
+            s.clone()
+        });
+        if let Some(s) = live(&POOL.lock().unwrap()) {
+            return Ok(s);
+        }
+        let dial = move |r: &Route| dial_route(r);
+        let r = route.clone();
+        let s = Arc::new(Session::new(dial(&route)?, Some(Box::new(move || dial(&r)))));
+        let mut p = POOL.lock().unwrap();
+        // другой вызов успел раньше: берём его соединение, своё закроется
+        if let Some(other) = live(&p) {
+            return Ok(other);
+        }
+        if p.len() >= POOL_MAX {
+            if let Some(old) = p.iter().min_by_key(|(_, s)| *s.used.lock().unwrap()).map(|(k, _)| k.clone()) {
+                p.remove(&old);
+            }
+        }
+        p.insert(key, s.clone());
+        start_reaper();
+        Ok(s)
+    }
+
+    /// Открывает канал на общем соединении. Не вышло из-за умершего соединения (закрыто или нет ответа) -
+    /// подключаемся заново ОДИН раз и пробуем снова; второй сбой - ошибка как раньше.
+    fn channel(&self) -> Result<russh::Channel<client::Msg>, String> {
+        *self.used.lock().unwrap() = Instant::now();
+        let mut retried = false;
+        loop {
+            let conn = self.conn.lock().unwrap().clone();
+            let res = rt().block_on(async { tokio::time::timeout(CONNECT_TIMEOUT, conn.link.channel_open_session()).await });
+            let (err, gone) = match res {
+                Ok(Ok(c)) => return Ok(c),
+                Ok(Err(e)) => (crate::ssh_text::explain(&e.to_string()), conn.link.is_closed()),
+                Err(_) => (crate::ssh_text::explain("timed out"), true),
+            };
+            let Some(dial) = self.redial.as_ref().filter(|_| gone && !retried) else { return Err(err) };
+            retried = true;
+            let _one_at_a_time = self.redial_lock.lock().unwrap();
+            if Arc::ptr_eq(&conn, &self.conn.lock().unwrap()) {
+                match dial() {
+                    Ok(c) => *self.conn.lock().unwrap() = Arc::new(c),
+                    Err(e) => {
+                        self.dead.store(true, Ordering::Relaxed);
+                        return Err(e.to_string());
+                    }
+                }
+            }
+        }
     }
 
     /// Команда на машине. Вывод обрезается до `cap` байт на поток, по `timeout` канал закрывается.
     /// Как `run_limited` в трее: сбой возвращается кодом -1 и текстом в `err`.
     pub fn exec(&self, command: &str, stdin: Option<&[u8]>, timeout: Duration, cap: usize) -> Output {
         let fail = |err: String| Output { code: -1, out: String::new(), err };
-        let Some(handle) = &self.handle else { return fail(crate::phone_lang::t("phone.session_closed").into()) };
+        let mut ch = match self.channel() {
+            Ok(c) => c,
+            Err(e) => return fail(e),
+        };
         rt().block_on(async {
-            let mut ch = match tokio::time::timeout(CONNECT_TIMEOUT, handle.channel_open_session()).await {
-                Ok(Ok(c)) => c,
-                Ok(Err(e)) => return fail(crate::ssh_text::explain(&e.to_string())),
-                Err(_) => return fail(crate::ssh_text::explain("timed out")),
-            };
             let run = async {
                 ch.exec(true, command).await?;
                 if let Some(d) = stdin {
@@ -309,10 +519,9 @@ impl Session {
     /// Канал с терминалом (pty `xterm-256color`): `command` - строка для `exec` (как `ssh -t host <команда>` трея),
     /// без неё - оболочка пользователя.
     pub fn open_pty(&self, cols: u32, rows: u32, command: Option<&str>) -> Result<russh::Channel<client::Msg>, String> {
-        let Some(handle) = &self.handle else { return Err(crate::phone_lang::t("phone.session_closed").into()) };
+        let ch = self.channel()?;
         rt().block_on(async {
             let timed = |e: russh::Error| crate::ssh_text::explain(&e.to_string());
-            let ch = tokio::time::timeout(CONNECT_TIMEOUT, handle.channel_open_session()).await.map_err(|_| crate::ssh_text::explain("timed out"))?.map_err(timed)?;
             ch.request_pty(true, "xterm-256color", cols, rows, 0, 0, &[]).await.map_err(timed)?;
             match command {
                 Some(c) => ch.exec(true, c).await,
@@ -325,28 +534,14 @@ impl Session {
 
     /// Канал для команды без терминала, чтобы гнать данные потоком (файлы): ввод и вывод читает вызывающий.
     pub fn open_exec(&self, command: &str) -> Result<russh::Channel<client::Msg>, String> {
-        let Some(handle) = &self.handle else { return Err(crate::phone_lang::t("phone.session_closed").into()) };
+        let ch = self.channel()?;
         rt().block_on(async {
-            let timed = |e: russh::Error| crate::ssh_text::explain(&e.to_string());
-            let ch = tokio::time::timeout(CONNECT_TIMEOUT, handle.channel_open_session()).await.map_err(|_| crate::ssh_text::explain("timed out"))?.map_err(timed)?;
-            ch.exec(true, command).await.map_err(timed)?;
+            ch.exec(true, command).await.map_err(|e| crate::ssh_text::explain(&e.to_string()))?;
             Ok(ch)
         })
     }
 
     pub fn close(self) {}
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        // закрываем в фоне: Drop может случиться где угодно; сначала целевую сессию, потом прыжок
-        let (h, j) = (self.handle.take(), self.jump.take());
-        rt().spawn(async move {
-            for x in [h, j].into_iter().flatten() {
-                let _ = x.disconnect(russh::Disconnect::ByApplication, "", "en").await;
-            }
-        });
-    }
 }
 
 /// Опрос машины как в трее: тот же сценарий `poll::script`, тот же разбор. `{SUDO}` в сценарии опроса

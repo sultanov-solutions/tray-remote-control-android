@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -14,14 +15,35 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import uniffi.trc_core.sessionsCloseAll
 import uniffi.trc_core.setLanguage
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private val vm: MainViewModel by viewModels()
+    private var wasInBackground = false
+
+    /** Приложение ушло в фон: соединения с машинами закрываются (поворот экрана - не уход в фон). */
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            sessionsCloseAll()
+            wasInBackground = true
+        }
+    }
+
+    /** Вернулись из фона: соединения закрыты, состояние устарело - опрашиваем все машины заново. */
+    override fun onStart() {
+        super.onStart()
+        if (wasInBackground) {
+            wasInBackground = false
+            vm.refreshAll()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // язык ядра (тексты ошибок) следует за языком системы
@@ -29,7 +51,6 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             TrcTheme {
-                val vm: MainViewModel = viewModel()
                 val nav = rememberNavController()
                 NavHost(nav, startDestination = "machines") {
                     composable("machines") { MachinesScreen(vm, { nav.navigate("machine/${Uri.encode(it)}") }, { nav.navigate("edit?id=${it?.let(Uri::encode).orEmpty()}") }, { nav.navigate("settings") }, { nav.navigate("keys") }, { nav.navigate("import") }) }

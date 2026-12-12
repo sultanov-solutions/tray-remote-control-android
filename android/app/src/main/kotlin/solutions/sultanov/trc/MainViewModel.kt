@@ -42,6 +42,7 @@ import uniffi.trc_core.TermKind
 import uniffi.trc_core.Terminal
 import uniffi.trc_core.TerminalSink
 import uniffi.trc_core.serviceSet
+import uniffi.trc_core.sessionsCloseAll
 import uniffi.trc_core.terminalOpen
 import java.util.Base64
 
@@ -145,6 +146,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun saveMachine(old: String?, e: MachineEdit): String? {
         val text = try { machinePut(_s.value.settings ?: "", old, e) } catch (x: EditException.Failed) { return x.text }
         repo.saveSettings(text)
+        sessionsCloseAll() // настройки машины изменились: старое соединение не годится
         // создание или возврат машины с этим id отменяет «удалена на телефоне»
         repo.setDeletedIds(repo.deletedIds() - e.id.trim())
         applySettings(text, keepRows = true)
@@ -155,6 +157,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun deleteMachine(id: String) {
         val text = machineDelete(_s.value.settings ?: "", id)
         repo.saveSettings(text)
+        sessionsCloseAll()
         repo.setDeletedIds(repo.deletedIds() + id)
         applySettings(text, keepRows = true)
     }
@@ -274,6 +277,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun forget(key: String) {
         repo.forget(key)
+        sessionsCloseAll() // доверие снято: соединение с этим хостом больше не проверено
         _s.update { it.copy(fingerprints = repo.fingerprints()) }
     }
 
@@ -350,6 +354,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             return@launch toast(e.message ?: e.toString())
         }
+        sessionsCloseAll() // импорт мог изменить машины и отпечатки
         _s.update { it.copy(fingerprints = repo.fingerprints()) }
         applySettings(plan.merge.text)
         refreshAll()
@@ -380,6 +385,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val pub = pem?.let { p -> withContext(Dispatchers.IO) { runCatching { publicKeyOf(p, passphrase) }.getOrNull() } }
         if (pem.isNullOrBlank() || pub == null) return@launch toast(R.string.msg_key_bad)
         withContext(Dispatchers.IO) { repo.importKey(name, pem, passphrase, pub.algorithm, pub.line, pub.fingerprint) }
+        sessionsCloseAll()
         reloadKeys()
         refreshAll()
         toast(R.string.msg_key_ok)
@@ -388,12 +394,14 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun renameKey(k: KeyInfo, name: String) {
         if (check(name, k) != NameCheck.Ok) return
         repo.rename(k.id, name)
+        sessionsCloseAll()
         reloadKeys()
         refreshAll() // ключ выбирается по имени: машины с этим именем в identity теперь могут получить другой ключ
     }
 
     fun deleteKey(k: KeyInfo) {
         repo.delete(k.id)
+        sessionsCloseAll()
         reloadKeys()
         refreshAll()
     }

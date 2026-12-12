@@ -178,24 +178,40 @@ pub(crate) fn machine<'a>(cfg: &'a config::Config, id: &str) -> Result<&'a confi
 }
 
 /// Вход на машину `m`: общий путь опроса и действий, проверка ключа хоста не обходится нигде.
+/// Соединение берётся из пула (одно на машину, пока приложение открыто): пул отдаёт его, только если совпали
+/// машина, адрес, маршрут, выбранный ключ и ожидаемые отпечатки; иначе вход заново с проверкой ключа хоста.
 /// Внешняя ошибка - ключ хоста и прочее, что разбирает приложение; внутренняя - готовая причина «недоступна».
-pub(crate) fn open(cfg: &config::Config, settings_text: &str, m: &config::Machine, keys: &[PhoneKey], default_key: Option<&str>, signer: &std::sync::Arc<dyn KeySigner>, fingerprints: &std::collections::HashMap<String, String>) -> Result<Result<transport::Session, String>, transport::SshError> {
-    use transport::{Auth, Hop, Session, SshError, Target};
+pub(crate) fn open(cfg: &config::Config, settings_text: &str, m: &config::Machine, keys: &[PhoneKey], default_key: Option<&str>, signer: &std::sync::Arc<dyn KeySigner>, fingerprints: &std::collections::HashMap<String, String>) -> Result<Result<std::sync::Arc<transport::Session>, String>, transport::SshError> {
+    use transport::{Auth, AuthFn, Leg, Route, Session, SshError, Target};
     use zeroize::Zeroizing;
     let find = |id: &str| cfg.machines.iter().find(|x| x.id == id && !x.local);
-    let auth_for = |id: &str| -> Result<Option<Auth>, SshError> {
+    let pick = |id: &str| {
         let wanted = keys::tray_key_name(settings_text, id);
-        let Some(k) = keys::pick(keys, |k| &k.name, wanted.as_deref(), default_key) else { return Ok(None) };
-        Ok(Some(match &k.kind {
-            KeyKind::Imported => {
-                let ik = signer.load(k.name.clone())?;
-                Auth::Key { key: Zeroizing::new(ik.pem.into_bytes()), passphrase: ik.passphrase.map(Zeroizing::new) }
+        keys::pick(keys, |k| &k.name, wanted.as_deref(), default_key)
+    };
+    // ключ читается (у импортированного - расшифровывается) только при самом входе, не при взятии из пула;
+    // имя импортированного ключа в ключе пула стоит без содержимого: смену содержимого приложение
+    // сопровождает `sessions_close_all`
+    let auth_fn = |k: &PhoneKey| -> AuthFn {
+        let (signer, name) = (signer.clone(), k.name.clone());
+        let public = match &k.kind {
+            KeyKind::Imported => None,
+            KeyKind::Hardware { public_blob } => Some(public_blob.clone()),
+        };
+        std::sync::Arc::new(move || match &public {
+            None => {
+                let ik = signer.load(name.clone())?;
+                Ok(Auth::Key { key: Zeroizing::new(ik.pem.into_bytes()), passphrase: ik.passphrase.map(Zeroizing::new) })
             }
-            KeyKind::Hardware { public_blob } => {
-                let (signer, name) = (signer.clone(), k.name.clone());
-                Auth::External { public: public_blob.clone(), sign: std::sync::Arc::new(move |data| signer.sign(name.clone(), data).map_err(|e| e.to_string())) }
+            Some(public) => {
+                let (signer, name) = (signer.clone(), name.clone());
+                Ok(Auth::External { public: public.clone(), sign: std::sync::Arc::new(move |data| signer.sign(name.clone(), data).map_err(|e| e.to_string())) })
             }
-        }))
+        })
+    };
+    let key_id = |k: &PhoneKey| match &k.kind {
+        KeyKind::Imported => k.name.clone(),
+        KeyKind::Hardware { public_blob } => format!("{}#{public_blob:02x?}", k.name),
     };
     let target = |m: &config::Machine| Target { label: m.label.clone(), host: m.host.clone(), port: m.port, user: m.user.clone() };
     let no_key = || crate::ptr!("phone.no_key");
@@ -212,19 +228,39 @@ pub(crate) fn open(cfg: &config::Config, settings_text: &str, m: &config::Machin
     let tm = target(m);
     let jt = jm.map(target);
     let fp = |t: &Target, via: Option<&Target>| fingerprints.get(&transport::trust_key(t, via)).cloned();
-    let Some(auth) = auth_for(&m.id)? else { return Ok(Err(no_key())) };
-    let jump: Option<Hop> = match (jm, &jt) {
-        (Some(j), Some(jt)) => match auth_for(&j.id)? {
-            Some(a) => Some((jt.clone(), a, fp(jt, None))),
+    let leg = |m: &config::Machine, t: Target, k: &PhoneKey, fp: Option<String>| Leg {
+        key: format!("{}|{}@{}:{}|{}|{}", m.id, t.user, t.host, t.port, key_id(k), fp.as_deref().unwrap_or("")),
+        auth: auth_fn(k),
+        target: t,
+        fp,
+    };
+    let Some(k) = pick(&m.id) else { return Ok(Err(no_key())) };
+    let jump = match (jm, &jt) {
+        (Some(j), Some(jt)) => match pick(&j.id) {
+            Some(jk) => Some(leg(j, jt.clone(), jk, fp(jt, None))),
             None => return Ok(Err(no_key())),
         },
         _ => None,
     };
-    match Session::connect(&tm, &auth, fp(&tm, jt.as_ref()).as_deref(), jump.as_ref()) {
+    let route = Route { leg: leg(m, tm.clone(), k, fp(&tm, jt.as_ref())), jump };
+    match Session::open(route) {
         Ok(s) => Ok(Ok(s)),
         Err(SshError::Failed { text }) => Ok(Err(text)),
         Err(e) => Err(e),
     }
+}
+
+/// Закрывает все соединения с машинами: приложение ушло в фон, в фоне ничего не работает.
+#[uniffi::export]
+pub fn sessions_close_all() {
+    transport::close_all();
+}
+
+/// Забывает соединения одной машины (и машины входа с этим id): изменились её настройки, ключ или
+/// доверенный отпечаток; следующее действие подключится заново с полной проверкой.
+#[uniffi::export]
+pub fn session_forget(machine_id: String) {
+    transport::forget(&machine_id);
 }
 
 /// Настройки глазами телефона: кластеров в приложении нет, поэтому раздел `clusters` не разбирается

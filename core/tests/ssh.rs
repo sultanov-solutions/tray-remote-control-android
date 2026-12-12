@@ -670,6 +670,80 @@ fn files_on_machine() {
     assert!(c("trc-no-such-container").is_err());
 }
 
+/// Пул соединений: одно соединение на машину, переподключение, смена отпечатка, close_all, простой.
+#[test]
+#[ignore = "needs sshd and ssh-keygen (build container); run: docker/build.sh test"]
+fn session_pool() {
+    trc_core::lang::pin("en");
+    let dir = std::env::temp_dir().join(format!("trc-ssh-pool-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = scopeguard(dir.clone());
+    let client = dir.join("client");
+    keygen(&client);
+    let authorized = dir.join("authorized_keys");
+    std::fs::copy(dir.join("client.pub"), &authorized).unwrap();
+    let (s1, port, host) = start_sshd(&dir, "a", &authorized);
+    let sshd_pid = s1.id();
+    let _guard = Sshd(vec![s1]);
+    let fp = fingerprint_of(&host.with_extension("pub"));
+    let log = dir.join("sshd_a.log");
+    let settings = format!(r#"{{ "machines": {{ "pool": {{ "host": "127.0.0.1", "port": {port}, "user": "{}" }} }} }}"#, user());
+    let key = std::fs::read_to_string(&client).unwrap();
+    let keys = || vec![PhoneKey { name: "imported".into(), kind: KeyKind::Imported }];
+    let fps = |f: &str| std::collections::HashMap::from([(format!("127.0.0.1:{port}"), f.to_string())]);
+    #[allow(clippy::result_large_err)]
+    let poll = |f: &str| trc_core::poll(settings.clone(), "pool".into(), keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), fps(f));
+    // сколько раз sshd принял вход и сколько раз соединение закрылось (клиент попрощался)
+    let count = |what: &str| {
+        std::thread::sleep(Duration::from_millis(400));
+        std::fs::read_to_string(&log).unwrap().matches(what).count()
+    };
+
+    // 1. два опроса подряд - одно соединение
+    assert!(poll(&fp).unwrap().online);
+    assert!(poll(&fp).unwrap().online);
+    assert_eq!(count("Accepted publickey"), 1);
+
+    // 2. соединение оборвали на стороне сервера: следующий опрос переподключается сам
+    // монитор соединения - прямой потомок демона: без него обрывается и сам сеанс
+    assert!(Command::new("pkill").args(["-9", "-P", &sshd_pid.to_string()]).status().unwrap().success());
+    let r = poll(&fp).unwrap();
+    assert!(r.online, "{}", r.error);
+    assert_eq!(count("Accepted publickey"), 2);
+
+    // 3. другой ожидаемый отпечаток обходит пул: HostKeyChanged, вход не выполнялся
+    match poll("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") {
+        Err(SshError::HostKeyChanged { got, .. }) => assert_eq!(got, fp),
+        other => panic!("expected HostKeyChanged, got {:?}", other.err()),
+    }
+    assert!(matches!(trc_core::poll(settings.clone(), "pool".into(), keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), Default::default()), Err(SshError::HostKeyUnknown { .. })));
+    assert_eq!(count("Accepted publickey"), 2);
+    assert!(poll(&fp).unwrap().online); // верный отпечаток по-прежнему идёт по старому соединению
+    assert_eq!(count("Accepted publickey"), 2);
+
+    // 4. close_all закрывает соединение; следующий опрос - новое
+    let closed = count("Received disconnect");
+    trc_core::sessions_close_all();
+    assert_eq!(count("Received disconnect"), closed + 1);
+    assert!(poll(&fp).unwrap().online);
+    assert_eq!(count("Accepted publickey"), 3);
+    // session_forget той же машины - то же самое
+    trc_core::session_forget("pool".into());
+    assert!(poll(&fp).unwrap().online);
+    assert_eq!(count("Accepted publickey"), 4);
+
+    // 5. простой: соединение закрывается само
+    let closed = count("Received disconnect");
+    trc_core::transport::set_idle_timeout(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(count("Received disconnect"), closed + 1);
+    trc_core::transport::set_idle_timeout(Duration::from_secs(300));
+    assert!(poll(&fp).unwrap().online);
+    assert_eq!(count("Accepted publickey"), 5);
+    trc_core::sessions_close_all();
+}
+
 /// Стирает временную папку при выходе из теста.
 fn scopeguard(dir: PathBuf) -> impl Drop {
     struct G(PathBuf);

@@ -20,7 +20,6 @@
   "phone.key_unreadable": "не удалось прочитать ключ: неверный формат или фраза-пароль",
   "phone.name_not_found": "имя «{host}» не находится с этого телефона: нет сети или имя есть только во внутренней сети / VPN",
   "phone.jump_failed": "машина входа ({host}): {text}",
-  "phone.session_closed": "сессия закрыта",
   "phone.no_response": "нет ответа за {secs} с",
   "phone.killed_by_signal": "команда прервана сигналом",
   "phone.closed_no_exit": "соединение закрыто, код выхода не получен",

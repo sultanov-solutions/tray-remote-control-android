@@ -121,7 +121,7 @@ fn bad_path() -> SshError {
 
 /// Вход на машину, как у действий; для контейнера имя ещё раз сверяется со свежим списком.
 #[allow(clippy::too_many_arguments)] // параметры входа те же, что у `poll`
-fn connect(settings_text: &str, machine_id: &str, target: &FilesTarget, keys: &[PhoneKey], default_key: &Option<String>, signer: &Arc<dyn KeySigner>, fingerprints: &HashMap<String, String>) -> Result<Session, SshError> {
+fn connect(settings_text: &str, machine_id: &str, target: &FilesTarget, keys: &[PhoneKey], default_key: &Option<String>, signer: &Arc<dyn KeySigner>, fingerprints: &HashMap<String, String>) -> Result<Arc<Session>, SshError> {
     let cfg = phone_config(settings_text);
     let m = machine(&cfg, machine_id)?;
     if let FilesTarget::Container { name } = target {

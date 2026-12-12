@@ -100,7 +100,7 @@ fn result(o: Output, ok_text: String) -> ActionResult {
 }
 
 /// Вход на машину; отказ в доступе к ключу хоста уходит приложению ошибкой, прочее - готовым итогом.
-pub(crate) fn session(settings_text: &str, m: &Machine, cfg: &crate::config::Config, keys: &[PhoneKey], default_key: &Option<String>, signer: &Arc<dyn KeySigner>, fingerprints: &HashMap<String, String>) -> Result<Result<Session, ActionResult>, SshError> {
+pub(crate) fn session(settings_text: &str, m: &Machine, cfg: &crate::config::Config, keys: &[PhoneKey], default_key: &Option<String>, signer: &Arc<dyn KeySigner>, fingerprints: &HashMap<String, String>) -> Result<Result<Arc<Session>, ActionResult>, SshError> {
     Ok(open(cfg, settings_text, m, keys, default_key.as_deref(), signer, fingerprints)?.map_err(fail))
 }
 
