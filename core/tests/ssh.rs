@@ -1,6 +1,8 @@
 //! Интеграционный тест транспорта: временный sshd на 127.0.0.1 внутри контейнера сборки, настоящих
 //! машин нет. Запускается явно (`docker/build.sh test` добавляет `--include-ignored`), нужны `sshd` и `ssh-keygen`.
 
+mod kube_server;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -742,6 +744,63 @@ fn session_pool() {
     assert!(poll(&fp).unwrap().online);
     assert_eq!(count("Accepted publickey"), 5);
     trc_core::sessions_close_all();
+}
+
+#[test]
+#[ignore = "needs sshd and ssh-keygen (build container); run: docker/build.sh test"]
+fn kubernetes_through_machine() {
+    trc_core::lang::pin("en");
+    let dir = std::env::temp_dir().join(format!("trc-ssh-kube-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = scopeguard(dir.clone());
+    let client = dir.join("client");
+    keygen(&client);
+    let authorized = dir.join("authorized_keys");
+    std::fs::copy(dir.join("client.pub"), &authorized).unwrap();
+    let (s1, port, host) = start_sshd(&dir, "a", &authorized);
+    let _guard = Sshd(vec![s1]);
+    let fp = fingerprint_of(&host.with_extension("pub"));
+    let log = dir.join("sshd_a.log");
+    let api = kube_server::start();
+    let kubeconfig = kube_server::kubeconfig(api.port, &api.ca_pem, kube_server::TOKEN, "");
+    let me = user();
+    let settings = |via: &str| format!(r#"{{ "machines": {{ "gw": {{ "host": "127.0.0.1", "port": {port}, "user": "{me}" }} }},
+        "clusters": {{ "shop": {{ "kubeconfig": "/none", "via": "{via}", "namespaces": {{ "shop-api": [] }} }} }} }}"#);
+    let key = std::fs::read_to_string(&client).unwrap();
+    let keys = || vec![PhoneKey { name: "imported".into(), kind: KeyKind::Imported }];
+    let fps = |f: &str| std::collections::HashMap::from([(format!("127.0.0.1:{port}"), f.to_string())]);
+    #[allow(clippy::result_large_err)]
+    let pods = |via: &str, f: &str| trc_core::kube_api::cluster_pods(settings(via), "shop".into(), kubeconfig.clone(), None, keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), fps(f));
+
+    // через машину: вход один, запрос к серверу API прошёл по каналу direct-tcpip; второй опрос - то же соединение
+    let a = pods("gw", &fp).unwrap();
+    assert!(a.error.is_empty(), "{}", a.error);
+    assert_eq!(a.pods.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["job-x", "web-1"]);
+    assert_eq!(pods("gw", &fp).unwrap().pods.len(), 2);
+    assert_eq!(api.log.lock().unwrap().iter().filter(|l| l.as_str() == "GET /api/v1/namespaces/shop-api/pods").count(), 2);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(std::fs::read_to_string(&log).unwrap().matches("Accepted publickey").count(), 1);
+    // журнал и удаление идут тем же путём
+    let (settings_text, ctx) = (settings("gw"), None::<String>);
+    let line = trc_core::kube_api::cluster_pod_log(settings_text.clone(), "shop".into(), kubeconfig.clone(), ctx.clone(), "shop-api".into(), "web-1".into(), "app".into(), 200, keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), fps(&fp)).unwrap();
+    assert!(line.starts_with("line one"));
+    trc_core::kube_api::cluster_pod_delete(settings_text, "shop".into(), kubeconfig.clone(), ctx, "shop-api".into(), "web-1".into(), keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), fps(&fp)).unwrap();
+    assert!(api.log.lock().unwrap().iter().any(|l| l.starts_with("DELETE ")));
+
+    // неизвестный ключ хоста машины - ошибка для вопроса о доверии, а не прямой вход
+    assert!(matches!(trc_core::kube_api::cluster_pods(settings("gw"), "shop".into(), kubeconfig.clone(), None, keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), Default::default()), Err(SshError::HostKeyUnknown { .. })));
+    // машины нет в настройках: ошибка в строке кластера, прямого соединения не будет (сервер API рядом и ответил бы)
+    let before = api.log.lock().unwrap().len();
+    let a = pods("nowhere", &fp).unwrap();
+    assert!(a.pods.is_empty() && a.error.contains("is not in the settings") && a.error.contains("nowhere"), "{}", a.error);
+    // кластера нет, kubeconfig не импортирован
+    assert!(trc_core::kube_api::cluster_pods(settings("gw"), "other".into(), kubeconfig.clone(), None, keys(), None, Arc::new(NoSigner(key.clone())), fps(&fp)).unwrap().error.contains("not in the settings"));
+    let a = trc_core::kube_api::cluster_pods(settings("gw"), "shop".into(), String::new(), None, keys(), Some("imported".into()), Arc::new(NoSigner(key.clone())), fps(&fp)).unwrap();
+    assert!(a.error.contains("Import the kubeconfig"), "{}", a.error);
+    assert_eq!(api.log.lock().unwrap().len(), before);
+    // пул общий для всех тестов процесса: закрываем только свою машину
+    trc_core::session_forget("gw".into());
 }
 
 /// Стирает временную папку при выходе из теста.

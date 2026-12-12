@@ -79,7 +79,7 @@ private fun ImportHost(vm: MainViewModel, onPreview: () -> Unit, content: @Compo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onEdit: (String?) -> Unit, onSettings: () -> Unit, onKeys: () -> Unit, onPreview: () -> Unit) {
+fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onCluster: (String) -> Unit, onEdit: (String?) -> Unit, onSettings: () -> Unit, onKeys: () -> Unit, onPreview: () -> Unit) {
     val s by vm.state.collectAsState()
     var menu by remember { mutableStateOf(false) }
     ImportHost(vm, onPreview) { importSettings ->
@@ -93,7 +93,7 @@ fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onEdit: (String?
                 }
             })
         }) { pad ->
-            PullToRefreshBox(s.rows.values.any { it is Row.Polling }, { vm.refreshAll() }, Modifier.padding(pad).fillMaxSize()) {
+            PullToRefreshBox(s.rows.values.any { it is Row.Polling } || s.kubeRows.values.any { it is KubeRow.Polling }, { vm.refreshAll() }, Modifier.padding(pad).fillMaxSize()) {
                 LazyColumn(Modifier.fillMaxSize()) {
                     if (s.problems.isNotEmpty()) item { Problems(s.problems) }
                     when {
@@ -102,6 +102,13 @@ fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onEdit: (String?
                         s.keys.isEmpty() -> item { Empty(stringResource(R.string.empty_key), R.string.open_keys, onKeys) }
                         else -> items(s.machines, key = { it.id }) { m ->
                             MachineRow(m.label, s.rows[m.id] ?: Row.Polling, { onEdit(m.id) }) { onOpen(m.id) }
+                            HorizontalDivider()
+                        }
+                    }
+                    if (s.clusters.isNotEmpty()) {
+                        item { Header(R.string.clusters, Modifier.padding(horizontal = 16.dp)) }
+                        items(s.clusters, key = { "k:" + it.id }) { c ->
+                            ClusterRow(c, s.kubeRows[c.id]) { onCluster(c.id) }
                             HorizontalDivider()
                         }
                     }
@@ -303,7 +310,7 @@ private fun svcState(s: String) = when (s) {
 }
 
 @Composable
-internal fun Header(res: Int) = Text(stringResource(res), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
+internal fun Header(res: Int, modifier: Modifier = Modifier) = Text(stringResource(res), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = modifier.padding(top = 16.dp, bottom = 4.dp))
 
 @Composable
 private fun Fact(res: Int, value: String) = Fact(stringResource(res), value)
@@ -340,6 +347,10 @@ fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onLicenses: () -> Unit
                 item { Text(stringResource(if (s.settings == null) R.string.settings_none else R.string.settings_loaded, s.machines.size), style = MaterialTheme.typography.bodySmall) }
                 item { Button(onKeys) { Text(stringResource(R.string.keys)) } }
                 item { Text(stringResource(R.string.keys_count, s.keys.size), style = MaterialTheme.typography.bodySmall) }
+                if (s.clusters.isNotEmpty()) {
+                    item { Header(R.string.clusters) }
+                    items(s.clusters, key = { "k:" + it.id }) { c -> ClusterSettingsRow(vm, c, s.kubeRows[c.id]) }
+                }
                 item { Header(R.string.lock_setting) }
                 item {
                     if (!vm.deviceSecure) Text(stringResource(R.string.lock_no_screen_lock), style = MaterialTheme.typography.bodySmall)

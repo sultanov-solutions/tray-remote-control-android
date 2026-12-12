@@ -444,14 +444,33 @@ impl Session {
         Ok(s)
     }
 
+    /// Открывает канал сеанса на общем соединении (см. `open_with`).
+    fn channel(&self) -> Result<russh::Channel<client::Msg>, String> {
+        self.open_with(|c| async move { c.link.channel_open_session().await })
+    }
+
+    /// Поток TCP от машины до `host:port` (канал direct-tcpip): так телефон доходит до сервера API кластера за машиной.
+    pub fn open_tcp(&self, host: &str, port: u16) -> Result<russh::ChannelStream<client::Msg>, String> {
+        let host = host.to_string();
+        Ok(self.open_with(move |c| {
+            let host = host.clone();
+            async move { c.link.channel_open_direct_tcpip(host, port as u32, "127.0.0.1", 0).await }
+        })?
+        .into_stream())
+    }
+
     /// Открывает канал на общем соединении. Не вышло из-за умершего соединения (закрыто или нет ответа) -
     /// подключаемся заново ОДИН раз и пробуем снова; второй сбой - ошибка как раньше.
-    fn channel(&self) -> Result<russh::Channel<client::Msg>, String> {
+    fn open_with<F, Fut>(&self, open: F) -> Result<russh::Channel<client::Msg>, String>
+    where
+        F: Fn(Arc<Conn>) -> Fut,
+        Fut: std::future::Future<Output = Result<russh::Channel<client::Msg>, russh::Error>>,
+    {
         *self.used.lock().unwrap() = Instant::now();
         let mut retried = false;
         loop {
             let conn = self.conn.lock().unwrap().clone();
-            let res = rt().block_on(async { tokio::time::timeout(CONNECT_TIMEOUT, conn.link.channel_open_session()).await });
+            let res = rt().block_on(async { tokio::time::timeout(CONNECT_TIMEOUT, open(conn.clone())).await });
             let (err, gone) = match res {
                 Ok(Ok(c)) => return Ok(c),
                 Ok(Err(e)) => (crate::ssh_text::explain(&e.to_string()), conn.link.is_closed()),

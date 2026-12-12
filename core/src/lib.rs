@@ -9,6 +9,7 @@ pub mod files;
 pub mod keys;
 pub mod import;
 pub mod kube;
+pub mod kube_api;
 pub mod pair;
 pub mod phone_lang;
 pub mod phone_settings;
@@ -34,10 +35,20 @@ pub struct MachineInfo {
     pub local: bool,
 }
 
-/// Итог разбора файла настроек: машины и замечания (на языке настроек).
+/// Кластер Kubernetes из настроек для списка на экране.
+#[derive(uniffi::Record)]
+pub struct ClusterInfo {
+    pub id: String,
+    pub label: String,
+    /// Контекст, названный в настройках; пусто - выбирает пользователь телефона (или `current-context`).
+    pub context: String,
+}
+
+/// Итог разбора файла настроек: машины, кластеры и замечания (на языке настроек).
 #[derive(uniffi::Record)]
 pub struct SettingsSummary {
     pub machines: Vec<MachineInfo>,
+    pub clusters: Vec<ClusterInfo>,
     pub problems: Vec<String>,
 }
 
@@ -47,6 +58,9 @@ pub fn parse_settings(text: String) -> SettingsSummary {
     let c = phone_config(&text);
     SettingsSummary {
         machines: c.machines.into_iter().map(|m| MachineInfo { id: m.id, label: m.label, local: m.local }).collect(),
+        // замечания к кластерам не показываем: путь kubeconfig с компьютера на телефоне не нужен, а вход через
+        // несуществующую машину `kube_api` сам отвергает в строке кластера
+        clusters: config::Config::from_text(&text).clusters.into_iter().map(|k| ClusterInfo { id: k.id, label: k.label, context: k.context }).collect(),
         problems: c.problems,
     }
 }
@@ -263,8 +277,8 @@ pub fn session_forget(machine_id: String) {
     transport::forget(&machine_id);
 }
 
-/// Настройки глазами телефона: кластеров в приложении нет, поэтому раздел `clusters` не разбирается
-/// и замечания к нему (например, «via: такой машины нет») не показываются.
+/// Настройки глазами телефона для машин: раздел `clusters` не разбирается и замечания к нему (например,
+/// «via: такой машины нет») не показываются; кластеры разбирает `kube_api` по полному тексту.
 pub(crate) fn phone_config(text: &str) -> config::Config {
     let plain = config::strip_comments(text.trim_start_matches('\u{feff}'));
     match serde_json::from_str::<serde_json::Value>(&plain) {
@@ -289,12 +303,13 @@ mod api_tests {
         assert!(s.problems.is_empty());
         assert_eq!(s.machines.iter().filter(|m| !m.local).map(|m| m.id.as_str()).collect::<Vec<_>>(), ["dev"]);
         assert!(super::parse_settings("{".into()).machines.is_empty());
-        // кластеры телефону не нужны: замечаний к ним нет, даже если via указывает в никуда
+        // замечаний к кластерам нет, даже если via указывает в никуда; сами кластеры в списке есть
         let c = super::parse_settings(r#"{
             // комментарий
             "machines": { "dev": { "host": "10.0.0.1", "user": "u" } },
-            "clusters": { "staging": { "kubeconfig": "", "via": "nowhere" } } }"#.into());
+            "clusters": { "staging": { "kubeconfig": "/none", "via": "nowhere" } } }"#.into());
         assert!(c.problems.is_empty(), "{:?}", c.problems);
+        assert_eq!(c.clusters.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["staging"]);
     }
 
     struct NoKeys;

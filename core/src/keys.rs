@@ -23,6 +23,14 @@ pub fn raw_jump(settings: &str, machine_id: &str) -> Option<String> {
     (!j.is_empty()).then(|| j.to_string())
 }
 
+/// Поле `via` кластера как написано в настройках (см. `raw_jump`: `config` стирает его, если машины нет).
+pub fn raw_cluster_via(settings: &str, cluster_id: &str) -> Option<String> {
+    let plain = crate::config::strip_comments(settings.trim_start_matches('\u{feff}'));
+    let v: Value = serde_json::from_str(&plain).ok()?;
+    let j = v.get("clusters")?.get(cluster_id)?.get("via")?.as_str()?.trim();
+    (!j.is_empty()).then(|| j.to_string())
+}
+
 /// Ключ для машины: одноимённый ключ телефона (имена без учёта регистра), иначе ключ по умолчанию.
 pub fn pick<'a, T>(keys: &'a [T], name_of: impl Fn(&T) -> &str, wanted: Option<&str>, default: Option<&str>) -> Option<&'a T> {
     let by = |n: &str| keys.iter().find(|k| name_of(k).eq_ignore_ascii_case(n));

@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.trc_core.ActionResult
+import uniffi.trc_core.ClusterAnswer
+import uniffi.trc_core.ClusterInfo
 import uniffi.trc_core.ContainerOp
 import uniffi.trc_core.EditException
 import uniffi.trc_core.ImportedKey
@@ -31,7 +33,11 @@ import uniffi.trc_core.PairHost
 import uniffi.trc_core.PairPreview
 import uniffi.trc_core.PhoneKey
 import uniffi.trc_core.PollResult
+import uniffi.trc_core.clusterPodDelete
+import uniffi.trc_core.clusterPodLog
+import uniffi.trc_core.clusterPods
 import uniffi.trc_core.containerAction
+import uniffi.trc_core.kubeconfigContexts
 import uniffi.trc_core.machineActions
 import uniffi.trc_core.machineDelete
 import uniffi.trc_core.machineGet
@@ -61,12 +67,29 @@ sealed interface Row {
     data class Untrusted(val key: String, val changed: Boolean) : Row
 }
 
+/** Состояние кластера в списке. */
+sealed interface KubeRow {
+    data object Polling : KubeRow
+    /** kubeconfig ещё не импортирован. */
+    data object NoConfig : KubeRow
+    data class Ready(val a: ClusterAnswer) : KubeRow
+    data class Error(val text: String, val insecure: Boolean) : KubeRow
+    /** Ключ хоста машины входа не принят (или не успели спросить). */
+    data class Untrusted(val key: String, val changed: Boolean) : KubeRow
+}
+
+/** Выбор контекста kubeconfig кластера: ждёт ответа пользователя. */
+data class KubePick(val cluster: String, val contexts: List<String>)
+
 /** Итог действия на машине для экрана машины: фраза в снэкбар и хвост вывода (может быть пустым). */
 data class Notice(val machine: String, val text: String, val output: String)
 
 data class UiState(
     val settings: String? = null,
     val machines: List<MachineInfo> = emptyList(),
+    val clusters: List<ClusterInfo> = emptyList(),
+    val kubeRows: Map<String, KubeRow> = emptyMap(),
+    val kubePick: KubePick? = null,
     val problems: List<String> = emptyList(),
     val keys: List<KeyInfo> = emptyList(),
     val defaultKey: String? = null,
@@ -196,7 +219,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val sum = text?.let { parseSettings(it) }
         // `local` - этот компьютер, на телефоне его нет
         val machines = sum?.machines?.filter { m -> !m.local } ?: emptyList()
-        _s.update { it.copy(settings = text, machines = machines, problems = sum?.problems ?: emptyList(), rows = if (keepRows) it.rows.filterKeys { k -> machines.any { m -> m.id == k } } else emptyMap()) }
+        val clusters = sum?.clusters ?: emptyList()
+        _s.update { it.copy(settings = text, machines = machines, clusters = clusters, problems = sum?.problems ?: emptyList(), rows = if (keepRows) it.rows.filterKeys { k -> machines.any { m -> m.id == k } } else emptyMap(), kubeRows = if (keepRows) it.kubeRows.filterKeys { k -> clusters.any { c -> c.id == k } } else emptyMap()) }
     }
 
     fun machineEdit(id: String): MachineEdit = machineGet(_s.value.settings ?: "", id)
@@ -221,10 +245,98 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         applySettings(text, keepRows = true)
     }
 
+    // ---- кластеры Kubernetes ----
+
+    private val kubeJobs = HashMap<String, Job>()
+
+    fun pollCluster(id: String, keep: Boolean = false) {
+        if (_locked.value) return
+        kubeJobs[id]?.cancel()
+        if (!keep) setKube(id, KubeRow.Polling)
+        kubeJobs[id] = viewModelScope.launch {
+            val row = withContext(Dispatchers.IO) { runPollCluster(id) }
+            setKube(id, row)
+        }
+    }
+
+    private fun setKube(id: String, row: KubeRow) = _s.update { it.copy(kubeRows = it.kubeRows + (id to row)) }
+
+    private fun runPollCluster(id: String): KubeRow {
+        if (!repo.hasKubeconfig(id)) return KubeRow.NoConfig
+        return try {
+            val a = kubeCall(id) { st, cfg, ctx -> clusterPods(st.settings ?: "", id, cfg, ctx, phoneKeys(st), defaultKeyName(st), signer, st.fingerprints) }
+            if (a.error.isEmpty()) KubeRow.Ready(a) else KubeRow.Error(a.error, a.insecure)
+        } catch (e: SshException) {
+            untrusted(e)?.let { KubeRow.Untrusted(it.key, it.changed) } ?: KubeRow.Error(e.message ?: e.toString(), false)
+        } catch (e: Exception) {
+            KubeRow.Error(e.message ?: e.toString(), false)
+        }
+    }
+
+    /** kubeconfig расшифровывается на один вызов ядра (только когда приложение разблокировано); ключ хоста не принят - вопрос в очередь. */
+    private fun <T> kubeCall(id: String, call: (UiState, String, String?) -> T): T {
+        requireUnlocked()
+        val cfg = repo.loadKubeconfig(id) ?: throw SshException.Failed(app.getString(R.string.kube_no_file))
+        try {
+            return call(_s.value, cfg, repo.kubeContext(id))
+        } catch (e: SshException) {
+            untrusted(e)
+            throw e
+        }
+    }
+
+    /** Последние 200 строк журнала контейнера. Блокирующий вызов: не из главного потока. */
+    fun podLog(cluster: String, ns: String, pod: String, container: String): String =
+        kubeCall(cluster) { st, cfg, ctx -> clusterPodLog(st.settings ?: "", cluster, cfg, ctx, ns, pod, container, 200u, phoneKeys(st), defaultKeyName(st), signer, st.fingerprints) }
+
+    /** Удаляет под («перезапуск»), потом кластер опрашивается заново. Блокирующий вызов. */
+    fun podDelete(cluster: String, ns: String, pod: String) {
+        kubeCall(cluster) { st, cfg, ctx -> clusterPodDelete(st.settings ?: "", cluster, cfg, ctx, ns, pod, phoneKeys(st), defaultKeyName(st), signer, st.fingerprints) }
+        pollCluster(cluster, keep = true)
+    }
+
+    /** Файл kubeconfig из выбора файла: ядро проверяет, что это YAML; сохраняется зашифрованным. */
+    fun importKubeconfig(id: String, uri: Uri) = viewModelScope.launch {
+        val text = withContext(Dispatchers.IO) { readText(uri) }
+        val info = text?.let { kubeconfigContexts(it) }
+        if (text == null || info == null || info.error.isNotEmpty()) return@launch toast(app.getString(R.string.kube_bad_file, info?.error ?: app.getString(R.string.msg_settings_bad)))
+        try {
+            withContext(Dispatchers.IO) { repo.saveKubeconfig(id, text) }
+        } catch (e: Exception) {
+            return@launch toast(e.message ?: e.toString())
+        }
+        toast(R.string.kube_saved)
+        // контекст не назван в настройках и в файле их несколько: спрашиваем
+        if (_s.value.clusters.firstOrNull { it.id == id }?.context.isNullOrEmpty() && info.contexts.size > 1) _s.update { it.copy(kubePick = KubePick(id, info.contexts)) }
+        pollCluster(id)
+    }
+
+    fun removeKubeconfig(id: String) {
+        repo.removeKubeconfig(id)
+        setKube(id, KubeRow.NoConfig)
+    }
+
+    /** «Сменить контекст»: список читается из сохранённого файла. */
+    fun pickContext(id: String) {
+        val info = repo.loadKubeconfig(id)?.let { kubeconfigContexts(it) } ?: return
+        if (info.contexts.size > 1) _s.update { it.copy(kubePick = KubePick(id, info.contexts)) }
+    }
+
+    fun chooseContext(name: String?) {
+        val p = _s.value.kubePick ?: return
+        _s.update { it.copy(kubePick = null) }
+        if (name != null) { repo.setKubeContext(p.cluster, name); pollCluster(p.cluster) }
+    }
+
+    fun hasKubeconfig(id: String) = repo.hasKubeconfig(id)
+
     /** Ключи для выпадающего списка машины: имена ключей телефона. */
     fun keyNames(): List<String> = _s.value.keys.map { it.name }
 
-    fun refreshAll() = _s.value.machines.forEach { poll(it.id) }
+    fun refreshAll() {
+        _s.value.machines.forEach { poll(it.id) }
+        _s.value.clusters.forEach { pollCluster(it.id) }
+    }
 
     /** `keep`: после действия экран не мигает - прежние данные остаются, пока идёт повторный опрос. */
     fun poll(id: String, keep: Boolean = false) {

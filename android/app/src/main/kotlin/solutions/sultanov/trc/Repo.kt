@@ -99,6 +99,27 @@ class Repo(ctx: Context) {
         if (wasDefault) rest.firstOrNull()?.let { setDefault(it.id) } ?: keyPrefs.edit().remove("default").apply()
     }
 
+    // ---- kubeconfig кластеров ----
+    // Файл kubeconfig - секрет: шифруется ключом-обёрткой, как импортированный ключ SSH (kube/<hex id>.enc), нигде не
+    // показывается и не экспортируется. Выбранный контекст - не секрет, лежит в настройках приложения.
+
+    private val kubeDir = File(dir, "kube")
+    private val kubePrefs = ctx.getSharedPreferences("trc_kube", Context.MODE_PRIVATE)
+    private fun kubeFile(id: String) = File(kubeDir, id.toByteArray().joinToString("") { "%02x".format(it) } + ".enc")
+
+    fun hasKubeconfig(id: String) = kubeFile(id).exists()
+    fun saveKubeconfig(id: String, text: String) {
+        kubeDir.mkdirs()
+        writeSecret(kubeFile(id), text, null)
+        kubePrefs.edit().remove("ctx.$id").apply()
+    }
+
+    /** Расшифровывает только в памяти, для одного вызова ядра. */
+    fun loadKubeconfig(id: String): String? = kubeFile(id).takeIf { it.exists() }?.let { runCatching { readSecret(it).first }.getOrNull() }
+    fun removeKubeconfig(id: String) { kubeFile(id).delete(); kubePrefs.edit().remove("ctx.$id").apply() }
+    fun kubeContext(id: String): String? = kubePrefs.getString("ctx.$id", null)
+    fun setKubeContext(id: String, name: String) = kubePrefs.edit().putString("ctx.$id", name).apply()
+
     /** Создаёт ключ ECDSA P-256 в Keystore: StrongBox, если он есть, иначе TEE. Закрытая часть не покидает хранилище. */
     fun createKey(name: String): KeyInfo {
         val id = newId()

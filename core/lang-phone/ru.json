@@ -36,5 +36,17 @@
   "phone.cancelled": "Отменено",
   "phone.not_text": "Это не текстовый файл (двоичный или не UTF-8)",
   "phone.too_big": "Слишком много данных для этого действия",
-  "phone.not_regular_file": "Это не обычный файл (папка или устройство)"
+  "phone.not_regular_file": "Это не обычный файл (папка или устройство)",
+  "phone.kube_config_bad": "Не удаётся прочитать kubeconfig: это неверный файл",
+  "phone.kube_config_incomplete": "Kubeconfig неполный: у контекста нет кластера или у сертификата нет ключа",
+  "phone.kube_choose_context": "Выберите контекст этого kubeconfig",
+  "phone.kube_needs_helper": "Этому kubeconfig нужна вспомогательная программа ({name}) - на телефоне это невозможно; используйте токен или клиентский сертификат",
+  "phone.kube_needs_files": "Kubeconfig ссылается на файлы компьютера: вложите их содержимое (kubectl config view --flatten --minify) и импортируйте снова",
+  "phone.kube_bad_server": "Адрес сервера в kubeconfig должен выглядеть как https://хост:порт",
+  "phone.kube_bad_ca": "Не удаётся прочитать центр сертификации из kubeconfig",
+  "phone.kube_no_credentials": "В kubeconfig нет токена, клиентского сертификата или пароля для этого пользователя",
+  "phone.kube_not_found": "Не найдено: возможно, под уже удалён",
+  "phone.kube_bad_name": "Недопустимое имя пространства имён, пода или контейнера",
+  "phone.kube_no_cluster": "Кластера {id} нет в настройках",
+  "phone.kube_no_kubeconfig": "Сначала импортируйте kubeconfig этого кластера"
 }

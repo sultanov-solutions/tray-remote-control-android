@@ -36,5 +36,17 @@
   "phone.cancelled": "Cancelled",
   "phone.not_text": "This is not a text file (binary or not UTF-8)",
   "phone.too_big": "The data is too large for this action",
-  "phone.not_regular_file": "This is not a regular file (a folder or a device)"
+  "phone.not_regular_file": "This is not a regular file (a folder or a device)",
+  "phone.kube_config_bad": "The kubeconfig cannot be read: it is not a valid file",
+  "phone.kube_config_incomplete": "The kubeconfig is incomplete: the context has no cluster, or the certificate has no key",
+  "phone.kube_choose_context": "Choose a context of this kubeconfig",
+  "phone.kube_needs_helper": "This kubeconfig needs a helper program ({name}) - not possible on a phone; use a token or a client certificate",
+  "phone.kube_needs_files": "The kubeconfig points to files on the computer: embed their contents (kubectl config view --flatten --minify) and import it again",
+  "phone.kube_bad_server": "The server address in the kubeconfig must look like https://host:port",
+  "phone.kube_bad_ca": "The certificate authority in the kubeconfig cannot be read",
+  "phone.kube_no_credentials": "The kubeconfig has no token, client certificate or password for this user",
+  "phone.kube_not_found": "Not found: the pod may have been deleted already",
+  "phone.kube_bad_name": "The name of the namespace, pod or container is not valid",
+  "phone.kube_no_cluster": "The cluster {id} is not in the settings",
+  "phone.kube_no_kubeconfig": "Import the kubeconfig of this cluster first"
 }

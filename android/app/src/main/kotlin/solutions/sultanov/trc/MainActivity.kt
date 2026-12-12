@@ -103,10 +103,18 @@ class MainActivity : FragmentActivity() {
                     return@TrcTheme
                 }
                 NavHost(nav, startDestination = "machines") {
-                    composable("machines") { MachinesScreen(vm, { nav.navigate("machine/${Uri.encode(it)}") }, { nav.navigate("edit?id=${it?.let(Uri::encode).orEmpty()}") }, { nav.navigate("settings") }, { nav.navigate("keys") }, { nav.navigate("import") }) }
+                    composable("machines") { MachinesScreen(vm, { nav.navigate("machine/${Uri.encode(it)}") }, { nav.navigate("cluster/${Uri.encode(it)}") }, { nav.navigate("edit?id=${it?.let(Uri::encode).orEmpty()}") }, { nav.navigate("settings") }, { nav.navigate("keys") }, { nav.navigate("import") }) }
                     composable("machine/{id}") {
                         val id = it.arguments?.getString("id").orEmpty()
                         MachineScreen(vm, id, { nav.navigate("edit?id=${Uri.encode(id)}") }, { kind, arg -> nav.navigate("term/${Uri.encode(id)}?kind=$kind&arg=${Uri.encode(arg)}") }, { ctr -> nav.navigate("files/${Uri.encode(id)}?ctr=${Uri.encode(ctr)}") }) { nav.popBackStack() }
+                    }
+                    composable("cluster/{id}") {
+                        val id = it.arguments?.getString("id").orEmpty()
+                        ClusterScreen(vm, id, { ns, pod -> nav.navigate("pod/${Uri.encode(id)}/${Uri.encode(ns)}/${Uri.encode(pod)}") }) { nav.popBackStack() }
+                    }
+                    composable("pod/{id}/{ns}/{pod}") {
+                        val a = it.arguments
+                        PodScreen(vm, a?.getString("id").orEmpty(), a?.getString("ns").orEmpty(), a?.getString("pod").orEmpty()) { nav.popBackStack() }
                     }
                     composable("files/{id}?ctr={ctr}") {
                         val a = it.arguments
@@ -123,6 +131,7 @@ class MainActivity : FragmentActivity() {
                     composable("keys") { KeysScreen(vm) { nav.popBackStack() } }
                 }
                 TrustDialogs(vm)
+                KubeContextDialog(vm)
             }
         }
     }

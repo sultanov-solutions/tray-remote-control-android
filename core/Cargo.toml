@@ -44,7 +44,17 @@ getrandom = "0.4"
 # files.rs (папки целиком, общий с треем): та же версия и признаки, что в трее
 tar = { version = "0.4", default-features = false }
 
+# kube_api.rs (кластеры Kubernetes, только телефон): TLS на rustls с ring (без aws-lc), корни - из kubeconfig,
+# а если их там нет - из webpki-roots; kubeconfig - YAML (yaml-rust2: чистый Rust, без serde и без libyaml)
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+yaml-rust2 = { version = "0.10", default-features = false }
+
 [dev-dependencies]
+# Свой центр сертификации и сертификат сервера для теста клиента Kubernetes (HTTPS на 127.0.0.1)
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+
 # Программный подписывающий для теста входа внешним ключом; уже в дереве зависимостей (через russh)
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 

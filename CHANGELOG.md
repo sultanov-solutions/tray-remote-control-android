@@ -11,6 +11,7 @@ First release (0.1.0) in preparation; the date is set when it is cut.
 - Actions of a machine as in the tray: services, commands and containers (start, stop, restart, console).
 - Terminal: SSH session with a pty (tmux, screen or the login shell) that re-attaches after a network drop; extra-keys row, paste, font size.
 - Files of a machine and of a container's mounted folders: list, open and edit text, download, upload, rename, delete, new folder, whole folders.
+- Kubernetes clusters of the tray's settings: pods per namespace with status, restarts and age exactly as in the tray, pod logs (last 200 lines), restart (delete the pod) with confirmation. Direct HTTPS or through a machine (`via`, SSH `direct-tcpip`). The kubeconfig is imported on the phone, stored encrypted and never shown or exported; helper-program logins (exec, cloud plugins) are refused with an explanation. Console and pod files come later.
 - English and Russian interface.
 - "Open-source licenses" screen in Settings.
 - Release APKs: one per ABI (arm64-v8a, armeabi-v7a, x86_64) and a universal one, minified with R8, signed with the project key, with `.sha256` files.
