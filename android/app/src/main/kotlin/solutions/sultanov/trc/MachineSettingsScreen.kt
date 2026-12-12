@@ -46,7 +46,7 @@ private fun readOnlyParts(settings: String?, id: String): Triple<List<String>, L
 
 /** Выпадающий список: `options` - пары (значение, подпись). */
 @Composable
-private fun Pick(label: String, shown: String, options: List<Pair<String, String>>, onPick: (String) -> Unit) {
+internal fun Pick(label: String, shown: String, options: List<Pair<String, String>>, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Column {
         Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

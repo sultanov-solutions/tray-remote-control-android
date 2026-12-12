@@ -198,6 +198,9 @@
     <string name="kube_saved">kubeconfig сохранён</string>
     <string name="kube_imported">kubeconfig импортирован (зашифрован на этом телефоне, не показывается и не экспортируется)</string>
     <string name="kube_insecure">Проверка сертификата ОТКЛЮЧЕНА (так записано в kubeconfig)</string>
+    <string name="kube_change_via">Сменить машину входа</string>
+    <string name="cluster_settings">Настройки кластера</string>
+    <string name="f_context">Контекст</string>
     <string name="kube_via">через %1$s</string>
     <string name="kube_no_pods">Подходящих подов нет</string>
     <string name="kube_none">В настройках нет кластеров</string>

@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -34,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -58,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.trc_core.ClusterEdit
 import uniffi.trc_core.ClusterInfo
 import uniffi.trc_core.PodHealth
 import uniffi.trc_core.PodInfo
@@ -132,21 +135,23 @@ private fun rememberKubeconfigPicker(vm: MainViewModel, id: String): () -> Unit 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ClusterScreen(vm: MainViewModel, id: String, onPod: (ns: String, pod: String) -> Unit, onBack: () -> Unit) {
+fun ClusterScreen(vm: MainViewModel, id: String, onPod: (ns: String, pod: String) -> Unit, onEdit: () -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
     val label = s.clusters.firstOrNull { it.id == id }?.label ?: id
     val row = s.kubeRows[id] ?: KubeRow.Polling
     val import = rememberKubeconfigPicker(vm, id)
     val err = kubeError(row)
     Scaffold(topBar = {
-        TopAppBar(title = { Text(label) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } })
+        TopAppBar(title = { Text(label) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } }, actions = {
+            IconButton(onEdit) { Icon(Icons.Default.Settings, stringResource(R.string.cluster_settings)) }
+        })
     }) { pad ->
         PullToRefreshBox(row is KubeRow.Polling, { vm.pollCluster(id) }, Modifier.padding(pad).fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 s.clusters.firstOrNull { it.id == id }?.via?.takeIf { it.isNotEmpty() }?.let { item { Text(stringResource(R.string.kube_via, it), style = MaterialTheme.typography.bodySmall) } }
                 if (err != null) item { Text(err, color = MaterialTheme.colorScheme.error) }
                 if (row is KubeRow.NoConfig) item { Button(import) { Text(stringResource(R.string.kube_import)) } }
-                if (row is KubeRow.Error) item { OutlinedButton(import) { Text(stringResource(R.string.kube_replace)) } }
+                if (row is KubeRow.Error) item { LRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedButton(import) { Text(stringResource(R.string.kube_replace)) }; OutlinedButton(onEdit) { Text(stringResource(R.string.kube_change_via)) } } }
                 if ((row as? KubeRow.Ready)?.a?.insecure == true || (row as? KubeRow.Error)?.insecure == true) item { Text("⚠ " + stringResource(R.string.kube_insecure), color = MaterialTheme.colorScheme.error) }
                 if (row is KubeRow.Ready) {
                     items(row.a.warnings) { Text("⚠ $it", style = MaterialTheme.typography.bodySmall) }
@@ -276,9 +281,39 @@ fun PodScreen(vm: MainViewModel, cluster: String, ns: String, name: String, onCo
     }
 }
 
+/** Настройки кластера: название, контекст (текстом или из контекстов kubeconfig), машина входа. Сохранение опрашивает кластер заново. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ClusterEditScreen(vm: MainViewModel, id: String, onBack: () -> Unit) {
+    val s by vm.state.collectAsState()
+    val start = remember(id) { vm.clusterEdit(id) }
+    var label by remember(id) { mutableStateOf(start.label) }
+    var context by remember(id) { mutableStateOf(start.context) }
+    var via by remember(id) { mutableStateOf(start.via) }
+    var error by remember(id) { mutableStateOf<String?>(null) }
+    var contexts by remember(id) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(id) { contexts = withContext(Dispatchers.IO) { vm.kubeContexts(id) } }
+    val direct = stringResource(R.string.jump_direct)
+    Scaffold(topBar = {
+        TopAppBar(title = { Text(stringResource(R.string.cluster_settings)) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } })
+    }) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(label, { label = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.f_label)) }, singleLine = true)
+            OutlinedTextField(context, { context = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.f_context)) }, singleLine = true)
+            if (contexts.isNotEmpty()) Pick(stringResource(R.string.kube_choose_context), context.ifEmpty { "—" }, listOf("" to "—") + contexts.map { it to it }) { context = it }
+            Pick(stringResource(R.string.f_jump), via.ifEmpty { direct }, listOf("" to direct) + s.machines.map { it.id to it.id }) { via = it }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Button({
+                error = vm.saveCluster(id, ClusterEdit(id, label, context, via))
+                if (error == null) onBack()
+            }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.save)) }
+        }
+    }
+}
+
 /** Кластер в «Настройках»: состояние файла, замена, удаление, смена контекста. */
 @Composable
-fun ClusterSettingsRow(vm: MainViewModel, c: ClusterInfo, row: KubeRow?) {
+fun ClusterSettingsRow(vm: MainViewModel, c: ClusterInfo, row: KubeRow?, onEdit: () -> Unit) {
     val import = rememberKubeconfigPicker(vm, c.id)
     var remove by remember { mutableStateOf(false) }
     val has = row != null && row !is KubeRow.NoConfig || vm.hasKubeconfig(c.id)
@@ -297,6 +332,7 @@ fun ClusterSettingsRow(vm: MainViewModel, c: ClusterInfo, row: KubeRow?) {
         if ((row as? KubeRow.Ready)?.a?.insecure == true || (row as? KubeRow.Error)?.insecure == true) Text("⚠ " + stringResource(R.string.kube_insecure), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         Text(stringResource(if (has) R.string.kube_imported else R.string.kube_no_file), style = MaterialTheme.typography.bodySmall)
         LRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onEdit) { Text(stringResource(R.string.cluster_settings)) }
             TextButton(import) { Text(stringResource(if (has) R.string.kube_replace else R.string.kube_import)) }
             if (has) TextButton({ remove = true }) { Text(stringResource(R.string.kube_remove), color = MaterialTheme.colorScheme.error) }
         }

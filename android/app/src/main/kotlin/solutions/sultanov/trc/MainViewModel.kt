@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.trc_core.ActionResult
 import uniffi.trc_core.ClusterAnswer
+import uniffi.trc_core.ClusterEdit
 import uniffi.trc_core.ClusterInfo
 import uniffi.trc_core.ContainerOp
 import uniffi.trc_core.EditException
@@ -33,9 +34,11 @@ import uniffi.trc_core.PairHost
 import uniffi.trc_core.PairPreview
 import uniffi.trc_core.PhoneKey
 import uniffi.trc_core.PollResult
+import uniffi.trc_core.clusterGet
 import uniffi.trc_core.clusterPodDelete
 import uniffi.trc_core.clusterPodLog
 import uniffi.trc_core.clusterPods
+import uniffi.trc_core.clusterPut
 import uniffi.trc_core.containerAction
 import uniffi.trc_core.kubeconfigContexts
 import uniffi.trc_core.machineActions
@@ -248,6 +251,21 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     // ---- кластеры Kubernetes ----
+
+    fun clusterEdit(id: String): ClusterEdit = clusterGet(_s.value.settings ?: "", id)
+
+    /** Сохраняет название, контекст и машину входа кластера; возвращает текст ошибки проверки или null. */
+    fun saveCluster(id: String, e: ClusterEdit): String? {
+        val text = try { clusterPut(_s.value.settings ?: "", id, e) } catch (x: EditException.Failed) { return x.text }
+        repo.saveSettings(text)
+        sessionsCloseAll() // машина входа изменилась: старое соединение не годится
+        applySettings(text, keepRows = true)
+        pollCluster(id)
+        return null
+    }
+
+    /** Контексты импортированного kubeconfig для выбора; пусто, если файла нет или он не читается. Блокирующий вызов. */
+    fun kubeContexts(id: String): List<String> = runCatching { kubeCall(id) { _, cfg, _ -> kubeconfigContexts(cfg).contexts } }.getOrDefault(emptyList())
 
     private val kubeJobs = HashMap<String, Job>()
 

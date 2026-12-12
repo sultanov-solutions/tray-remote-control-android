@@ -198,6 +198,9 @@
     <string name="kube_saved">kubeconfig saved</string>
     <string name="kube_imported">kubeconfig imported (encrypted on this phone, never shown or exported)</string>
     <string name="kube_insecure">Certificate check is OFF (the kubeconfig says so)</string>
+    <string name="kube_change_via">Change jump machine</string>
+    <string name="cluster_settings">Cluster settings</string>
+    <string name="f_context">Context</string>
     <string name="kube_via">via %1$s</string>
     <string name="kube_no_pods">No pods match</string>
     <string name="kube_none">No clusters in the settings</string>

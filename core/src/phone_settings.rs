@@ -203,6 +203,58 @@ pub fn machine_put(text: String, old_id: Option<String>, edit: MachineEdit) -> R
     }
 }
 
+/// Поля кластера для экрана правки: `via` - id машины входа (пусто - напрямую).
+#[derive(uniffi::Record)]
+pub struct ClusterEdit {
+    pub id: String,
+    pub label: String,
+    pub context: String,
+    pub via: String,
+}
+
+#[uniffi::export]
+pub fn cluster_get(text: String, id: String) -> ClusterEdit {
+    let root = load(&text);
+    let null = Value::Null;
+    let c = root.get("clusters").and_then(|cs| cs.get(&id)).unwrap_or(&null);
+    let s = |k| str_of(c, k).to_string();
+    ClusterEdit { id, label: s("label"), context: s("context"), via: s("via") }
+}
+
+/// Правит название, контекст и машину входа кластера; без переименования и создания (кластеры приходят из
+/// импорта). Остальные поля (namespaces, mcp, kubeconfig, незнакомые) не трогаются. Пустой `via` - напрямую.
+#[uniffi::export]
+pub fn cluster_put(text: String, id: String, edit: ClusterEdit) -> Result<String, EditError> {
+    let mut root = load(&text);
+    let (label, context, via) = (edit.label.trim(), edit.context.trim(), edit.via.trim());
+    if !context.is_empty() && !crate::kube::context_ok(context) {
+        return fail(crate::ptr!("phone.bad_context"));
+    }
+    let via_ok = |v: &str| root.get("machines").and_then(|ms| ms.get(v)).is_some_and(|m| m.get("local").and_then(Value::as_bool) != Some(true));
+    if !via.is_empty() && !via_ok(via) {
+        return fail(crate::ptr!("phone.no_via_machine", v = via));
+    }
+    let Some(Value::Object(obj)) = root.get_mut("clusters").and_then(|cs| cs.get_mut(&id)) else {
+        return fail(crate::ptr!("phone.no_cluster_on_phone", id = id));
+    };
+    for (k, v) in [("label", label), ("context", context), ("via", via)] {
+        if v.is_empty() {
+            obj.shift_remove(k);
+        } else {
+            obj.insert(k.into(), json!(v));
+        }
+    }
+    let new = dump(root);
+    // замечания к кластеру в списке на экране скрыты, поэтому считаем их здесь; прежние (путь kubeconfig с
+    // компьютера и т. п.) правке не мешают - сравниваем числом, чтобы не зависеть от языка текстов
+    let pre = format!("[{}] ", id.chars().take(20).collect::<String>());
+    let count = |t: &str| Config::from_text(t).problems.iter().filter(|p| p.starts_with(&pre)).count();
+    if count(&new) > count(&text) {
+        return fail(Config::from_text(&new).problems.into_iter().filter(|p| p.starts_with(&pre)).collect::<Vec<_>>().join("\n"));
+    }
+    Ok(new)
+}
+
 /// Удаляет машину. Ссылки `jump` на неё остаются: «машина входа не найдена» - верная и видимая ошибка.
 #[uniffi::export]
 pub fn machine_delete(text: String, id: String) -> String {
@@ -285,6 +337,34 @@ mod tests {
         }
         let EditError::Failed { text } = machine_put(PHONE.into(), None, new("n2", "bad host!")).unwrap_err();
         assert!(!text.is_empty());
+    }
+
+    const CL: &str = r#"{ "machines": { "gate": { "host": "10.0.0.1", "user": "u" }, "me": { "local": true } },
+        "clusters": { "shop": { "label": "Shop", "kubeconfig": "/nonexistent/k", "via": "ghost", "namespaces": { "prod": ["web-*"] }, "mcp": "read", "extra": 1 } } }"#;
+
+    #[test]
+    fn cluster_via_edit() {
+        crate::lang::pin("en");
+        let e = cluster_get(CL.into(), "shop".into());
+        assert_eq!((e.label.as_str(), e.via.as_str()), ("Shop", "ghost"));
+        let t = cluster_put(CL.into(), "shop".into(), ClusterEdit { via: "gate".into(), context: "ctx1".into(), ..e }).unwrap();
+        let j = v(&t);
+        let c = &j["clusters"]["shop"];
+        assert_eq!((c["via"].as_str(), c["context"].as_str(), c["label"].as_str()), (Some("gate"), Some("ctx1"), Some("Shop")));
+        assert!(c["namespaces"]["prod"].is_array() && c["mcp"] == "read" && c["extra"] == 1 && c["kubeconfig"] == "/nonexistent/k");
+        // напрямую: ключ убирается
+        let e = cluster_get(t.clone(), "shop".into());
+        let t = cluster_put(t, "shop".into(), ClusterEdit { via: String::new(), ..e }).unwrap();
+        assert!(v(&t)["clusters"]["shop"].get("via").is_none());
+    }
+
+    #[test]
+    fn cluster_put_refuses() {
+        crate::lang::pin("en");
+        let ed = |via: &str, ctx: &str| ClusterEdit { id: "shop".into(), label: "S".into(), context: ctx.into(), via: via.into() };
+        for (id, e) in [("shop", ed("nope", "")), ("shop", ed("me", "")), ("shop", ed("gate", "bad ctx!")), ("none", ed("gate", ""))] {
+            assert!(cluster_put(CL.into(), id.into(), e).is_err());
+        }
     }
 
     #[test]

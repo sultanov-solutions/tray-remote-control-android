@@ -110,7 +110,10 @@ class MainActivity : FragmentActivity() {
                     }
                     composable("cluster/{id}") {
                         val id = it.arguments?.getString("id").orEmpty()
-                        ClusterScreen(vm, id, { ns, pod -> nav.navigate("pod/${Uri.encode(id)}/${Uri.encode(ns)}/${Uri.encode(pod)}") }) { nav.popBackStack() }
+                        ClusterScreen(vm, id, { ns, pod -> nav.navigate("pod/${Uri.encode(id)}/${Uri.encode(ns)}/${Uri.encode(pod)}") }, { nav.navigate("clusteredit/${Uri.encode(id)}") }) { nav.popBackStack() }
+                    }
+                    composable("clusteredit/{id}") {
+                        ClusterEditScreen(vm, it.arguments?.getString("id").orEmpty()) { nav.popBackStack() }
                     }
                     composable("pod/{id}/{ns}/{pod}") {
                         val a = it.arguments
@@ -130,7 +133,7 @@ class MainActivity : FragmentActivity() {
                         TerminalScreen(vm, a?.getString("id").orEmpty(), a?.getString("kind").orEmpty(), a?.getString("arg").orEmpty()) { nav.popBackStack() }
                     }
                     composable("edit?id={id}") { MachineSettingsScreen(vm, it.arguments?.getString("id")?.ifEmpty { null }, { nav.popBackStack("machines", false) }) { nav.popBackStack() } }
-                    composable("settings") { SettingsScreen(vm, { nav.navigate("keys") }, { nav.navigate("licenses") }, { vm.pairReset(); nav.navigate("import") }, { nav.navigate("import") }) { nav.popBackStack() } }
+                    composable("settings") { SettingsScreen(vm, { nav.navigate("clusteredit/${Uri.encode(it)}") }, { nav.navigate("keys") }, { nav.navigate("licenses") }, { vm.pairReset(); nav.navigate("import") }, { nav.navigate("import") }) { nav.popBackStack() } }
                     composable("import") { ImportScreen(vm, { nav.popBackStack() }) { nav.popBackStack("machines", false) } }
                     composable("licenses") { LicensesScreen { nav.popBackStack() } }
                     composable("keys") { KeysScreen(vm) { nav.popBackStack() } }

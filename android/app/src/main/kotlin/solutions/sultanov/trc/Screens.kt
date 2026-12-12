@@ -324,7 +324,7 @@ private fun Fact(name: String, value: String) = LRow(Modifier.fillMaxWidth(), ho
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onLicenses: () -> Unit, onPair: () -> Unit, onPreview: () -> Unit, onBack: () -> Unit) {
+fun SettingsScreen(vm: MainViewModel, onCluster: (String) -> Unit, onKeys: () -> Unit, onLicenses: () -> Unit, onPair: () -> Unit, onPreview: () -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
     val lockOn by vm.lockOn.collectAsState()
     var forgetKey by remember { mutableStateOf<String?>(null) }
@@ -349,7 +349,7 @@ fun SettingsScreen(vm: MainViewModel, onKeys: () -> Unit, onLicenses: () -> Unit
                 item { Text(stringResource(R.string.keys_count, s.keys.size), style = MaterialTheme.typography.bodySmall) }
                 if (s.clusters.isNotEmpty()) {
                     item { Header(R.string.clusters) }
-                    items(s.clusters, key = { "k:" + it.id }) { c -> ClusterSettingsRow(vm, c, s.kubeRows[c.id]) }
+                    items(s.clusters, key = { "k:" + it.id }) { c -> ClusterSettingsRow(vm, c, s.kubeRows[c.id]) { onCluster(c.id) } }
                 }
                 item { Header(R.string.lock_setting) }
                 item {
