@@ -57,5 +57,6 @@
   "phone.kube_pod_replaced": "The pod was already replaced by a new one - refresh the list and try again",
   "phone.kube_exec_old": "This cluster does not support commands in pods over WebSocket (too old)",
   "phone.kube_upload_old": "The cluster is too old to write files into a pod: it cannot close the input of a command",
-  "phone.kube_pod_unknown": "The pod {name} is not in the cluster (or its container is not): refresh the list"
+  "phone.kube_pod_unknown": "The pod {name} is not in the cluster (or its container is not): refresh the list",
+  "phone.kube_too_many_pods": "The cluster has more pods than the app can show: the list is cut"
 }

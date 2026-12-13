@@ -267,7 +267,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Контексты импортированного kubeconfig для выбора; пусто, если файла нет или он не читается. Блокирующий вызов. */
     fun kubeContexts(id: String): List<String> = runCatching { kubeCall(id) { _, cfg, _ -> kubeconfigContexts(cfg).contexts } }.getOrDefault(emptyList())
 
-    fun podFilter(id: String) = repo.podFilter(id)
+    fun podFilter(id: String): PodFilter? = repo.podFilter(id)
     fun setPodFilter(id: String, f: PodFilter) = repo.setPodFilter(id, f)
 
     private val kubeJobs = HashMap<String, Job>()

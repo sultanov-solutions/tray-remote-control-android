@@ -26,3 +26,10 @@ fun toggleNamespace(f: PodFilter, all: List<String>, ns: String): PodFilter {
     val now = (f.namespaces ?: all.toSet()).let { if (ns in it) it - ns else it + ns }
     return f.copy(namespaces = if (now.containsAll(all)) null else now)
 }
+
+/**
+ * Фильтр кластера: сохранённый; пока его нет - пространства имён из настроек на компьютере (выбор компьютера), если они
+ * есть в кластере; иначе все. Один и тот же для экрана кластера и для счёта в строке машин.
+ */
+fun effectiveFilter(saved: PodFilter?, fromSettings: List<String>, all: List<String>): PodFilter =
+    saved ?: PodFilter(fromSettings.filter { it in all }.toSet().takeIf { it.isNotEmpty() })

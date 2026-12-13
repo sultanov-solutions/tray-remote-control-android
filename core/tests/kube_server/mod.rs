@@ -3,7 +3,7 @@
 
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use rustls::pki_types::PrivateKeyDer;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -20,6 +20,9 @@ pub struct Server {
     /// Сервер знает только `v4.channel.k8s.io` (старый кластер): ввод команды закрыть нельзя.
     #[allow(dead_code)] // читает только tests/exec.rs
     pub v4_only: Arc<AtomicBool>,
+    /// 1 - список подов по всему кластеру запрещён (403); 2 - и список пространств имён тоже.
+    #[allow(dead_code)] // читает только tests/kube.rs
+    pub deny: Arc<AtomicU8>,
     /// Сообщения о размере окна (канал 4), как их прислал клиент.
     #[allow(dead_code)]
     pub resizes: Arc<Mutex<Vec<String>>>,
@@ -47,13 +50,17 @@ fn pods(ns: Option<&str>) -> String {
 }
 
 /// Ответ на запрос: (код, тип, тело, по частям ли).
-fn route(method: &str, path: &str, auth_ok: bool, body: &str) -> (u16, &'static str, String, bool) {
+fn route(method: &str, path: &str, auth_ok: bool, body: &str, deny: u8) -> (u16, &'static str, String, bool) {
     let status = |code: u16, msg: &str| (code, "application/json", serde_json::json!({ "kind": "Status", "message": msg }).to_string(), false);
     if !auth_ok {
         return status(401, "Unauthorized");
     }
     let (p, query) = path.split_once('?').unwrap_or((path, ""));
     match (method, p) {
+        ("GET", "/api/v1/pods") if deny > 0 => status(403, "pods is forbidden: User \"u\" cannot list resource \"pods\" at the cluster scope"),
+        ("GET", "/api/v1/namespaces") if deny > 1 => status(403, "namespaces is forbidden"),
+        ("GET", "/api/v1/namespaces") => (200, "application/json", serde_json::json!({ "items": [{ "metadata": { "name": "shop-api" } }, { "metadata": { "name": "shop-db" } }, { "metadata": { "name": "shop-empty" } }] }).to_string(), false),
+        ("GET", "/api/v1/namespaces/shop-empty/pods") => (200, "application/json", pods(Some("shop-empty")), true),
         ("GET", "/api/v1/pods") => (200, "application/json", pods(None), true),
         ("GET", "/api/v1/namespaces/shop-api/pods") => (200, "application/json", pods(Some("shop-api")), true),
         ("GET", "/api/v1/namespaces/shop-db/pods") => status(403, "pods is forbidden: User \"u\" cannot list resource \"pods\""),
@@ -91,14 +98,15 @@ pub fn start() -> Server {
     let seen_hosts = hosts.clone();
     let v4_only = Arc::new(AtomicBool::new(false));
     let resizes = Arc::new(Mutex::new(Vec::new()));
-    let (v4, sizes) = (v4_only.clone(), resizes.clone());
+    let deny = Arc::new(AtomicU8::new(0));
+    let (v4, sizes, deny_in) = (v4_only.clone(), resizes.clone(), deny.clone());
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             loop {
                 let Ok((tcp, _)) = listener.accept().await else { continue };
-                let (acceptor, seen, seen_hosts, v4, sizes) = (acceptor.clone(), seen.clone(), seen_hosts.clone(), v4.clone(), sizes.clone());
+                let (acceptor, seen, seen_hosts, v4, sizes, deny) = (acceptor.clone(), seen.clone(), seen_hosts.clone(), v4.clone(), sizes.clone(), deny_in.clone());
                 tokio::spawn(async move {
                     let Ok(mut tls) = acceptor.accept(tcp).await else { return };
                     let mut head = Vec::new();
@@ -130,7 +138,7 @@ pub fn start() -> Server {
                         exec_session(tls, path, head[split..].to_vec(), v4.load(Ordering::SeqCst), sizes).await;
                         return;
                     }
-                    let (code, kind, body, chunked) = route(method, path, auth_ok, &body);
+                    let (code, kind, body, chunked) = route(method, path, auth_ok, &body, deny.load(Ordering::SeqCst));
                     let mut out = format!("HTTP/1.1 {code} X\r\nContent-Type: {kind}\r\nConnection: close\r\n").into_bytes();
                     if chunked {
                         out.extend(b"Transfer-Encoding: chunked\r\n\r\n");
@@ -150,7 +158,7 @@ pub fn start() -> Server {
             }
         });
     });
-    Server { port, ca_pem: ca_cert.pem(), log, hosts, v4_only, resizes }
+    Server { port, ca_pem: ca_cert.pem(), log, hosts, v4_only, deny, resizes }
 }
 
 /// kubeconfig с токеном; `extra` дописывается в раздел cluster (например, `tls-server-name`).

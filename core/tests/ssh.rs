@@ -776,9 +776,9 @@ fn kubernetes_through_machine() {
     // через машину: вход один, запрос к серверу API прошёл по каналу direct-tcpip; второй опрос - то же соединение
     let a = pods("gw", &fp).unwrap();
     assert!(a.error.is_empty(), "{}", a.error);
-    assert_eq!(a.pods.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["job-x", "web-1"]);
-    assert_eq!(pods("gw", &fp).unwrap().pods.len(), 2);
-    assert_eq!(api.log.lock().unwrap().iter().filter(|l| l.as_str() == "GET /api/v1/namespaces/shop-api/pods").count(), 2);
+    assert_eq!(a.pods.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["job-x", "web-1", "db-0"]);
+    assert_eq!(pods("gw", &fp).unwrap().pods.len(), 3);
+    assert_eq!(api.log.lock().unwrap().iter().filter(|l| l.as_str() == "GET /api/v1/pods").count(), 2);
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(std::fs::read_to_string(&log).unwrap().matches("Accepted publickey").count(), 1);
     // журнал и удаление идут тем же путём

@@ -128,9 +128,9 @@ fn pod_console_echo_resize_exit() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(sink.closed.lock().unwrap().is_none());
 
-    // плохие и неизвестные имена не доходят до exec
+    // плохие и неизвестные имена не доходят до exec (под вне фильтров настроек известен: телефон его показывает)
     let before = srv.log.lock().unwrap().len();
-    for (ns, name) in [("Shop", "web-1"), ("shop-api", "../x"), ("shop-api", "web-9"), ("shop-db", "db-0")] {
+    for (ns, name) in [("Shop", "web-1"), ("shop-api", "../x"), ("shop-api", "web-9"), ("shop-other", "db-0")] {
         let kind = TermKind::PodConsole { cluster: "shop".into(), kubeconfig: kubeconfig(srv.port, &srv.ca_pem, TOKEN, ""), context: None, namespace: ns.into(), pod: name.into(), container: "app".into() };
         let e = err(terminal_open(SETTINGS.into(), String::new(), kind, 80, 24, vec![], None, Arc::new(NoSigner), Default::default(), Arc::new(Collect::default())));
         assert!(!e.is_empty());

@@ -120,8 +120,8 @@ class Repo(ctx: Context) {
     fun kubeContext(id: String): String? = kubePrefs.getString("ctx.$id", null)
     fun setKubeContext(id: String, name: String) = kubePrefs.edit().putString("ctx.$id", name).apply()
 
-    /** Выбор подов на экране кластера, отдельно для каждого кластера; нет сохранённых пространств имён - все. */
-    fun podFilter(id: String) = PodFilter(kubePrefs.getStringSet("ns.$id", null), kubePrefs.getString("q.$id", "").orEmpty(), kubePrefs.getBoolean("bad.$id", false))
+    /** Выбор подов на экране кластера, отдельно для каждого кластера; `null` - выбора ещё не было (признак - сохранённый текст поиска, он пишется при любом изменении). */
+    fun podFilter(id: String) = if (!kubePrefs.contains("q.$id")) null else PodFilter(kubePrefs.getStringSet("ns.$id", null), kubePrefs.getString("q.$id", "").orEmpty(), kubePrefs.getBoolean("bad.$id", false))
     fun setPodFilter(id: String, f: PodFilter) = kubePrefs.edit().putStringSet("ns.$id", f.namespaces).putString("q.$id", f.query).putBoolean("bad.$id", f.onlyBad).apply()
 
     /** Создаёт ключ ECDSA P-256 в Keystore: StrongBox, если он есть, иначе TEE. Закрытая часть не покидает хранилище. */

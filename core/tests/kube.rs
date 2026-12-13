@@ -5,6 +5,7 @@ mod kube_server;
 
 use kube_server::{kubeconfig, start, TOKEN, WEB_UID};
 use trc_core::config::Config;
+use std::sync::atomic::Ordering;
 use trc_core::kube_api::{credentials, list_pods, list_pods_uids, pod_delete, pod_log};
 
 fn cluster(only: &str) -> trc_core::config::Cluster {
@@ -18,10 +19,10 @@ fn pods_logs_delete_over_tls() {
     let k = credentials(&kubeconfig(srv.port, &srv.ca_pem, TOKEN, ""), "").unwrap();
     assert!(!k.insecure);
 
-    // выбранное пространство имён и фильтр по имени пода (как у трея): chunked-ответ собирается целиком
+    // фильтры настроек телефону не мешают (выбирает он сам): chunked-ответ собирается целиком
     let a = list_pods(&cluster(r#""namespaces": { "shop-api": ["web-*"] }"#), &k, None).unwrap();
-    assert_eq!(a.pods.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["web-1"]);
-    let p = &a.pods[0];
+    assert_eq!(a.pods.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["job-x", "web-1", "db-0"]);
+    let p = a.pods.iter().find(|p| p.name == "web-1").unwrap();
     assert_eq!((p.status.as_str(), p.ready, p.restarts, p.node.as_str()), ("Running", (1, 1), 2, "node-1"));
     assert_eq!(p.containers, ["app"]);
     assert_eq!(p.health(), trc_core::kube::Health::Good);
@@ -32,12 +33,28 @@ fn pods_logs_delete_over_tls() {
     let bad: Vec<_> = a.pods.iter().filter(|p| p.health() == trc_core::kube::Health::Bad).map(|p| (p.name.as_str(), p.status.as_str())).collect();
     assert_eq!(bad, [("job-x", "CrashLoopBackOff")]);
 
-    // запрет на одно пространство имён - предупреждение, остальное показывается; на все - ошибка
-    let a = list_pods(&cluster(r#""namespaces": { "shop-api": [], "shop-db": [] }"#), &k, None).unwrap();
-    assert_eq!((a.pods.len(), a.warnings.len()), (2, 1));
+    // запрет на весь кластер: обход пространств имён из настроек и из их списка; запрет на одно - предупреждение
+    srv.deny.store(1, Ordering::SeqCst);
+    srv.log.lock().unwrap().clear();
+    let (a, _, ns) = list_pods_uids(&cluster(r#""namespaces": { "shop-api": ["web-*"] }"#), &k, None).unwrap();
+    assert_eq!(a.pods.len(), 2, "фильтр имён не применяется");
+    assert_eq!((a.warnings.len(), ns.as_slice()), (1, ["shop-api", "shop-db", "shop-empty"].map(String::from).as_slice()));
     assert!(a.warnings[0].starts_with("shop-db: access denied"), "{:?}", a.warnings);
+    assert_eq!(srv.log.lock().unwrap().iter().filter(|l| l.ends_with("/pods")).count(), 4, "{:?}", srv.log.lock().unwrap());
+    // список пространств имён тоже запрещён: только названные в настройках; на все - ошибка; названных нет - совет выбрать
+    srv.deny.store(2, Ordering::SeqCst);
+    let (a, _, ns) = list_pods_uids(&cluster(r#""namespaces": { "shop-api": [], "shop-db": [] }"#), &k, None).unwrap();
+    assert_eq!((a.pods.len(), a.warnings.len(), ns.as_slice()), (2, 1, ["shop-api", "shop-db"].map(String::from).as_slice()));
     let e = list_pods(&cluster(r#""namespaces": { "shop-db": [] }"#), &k, None).err().unwrap();
     assert!(e.contains("access denied"), "{e}");
+    assert!(list_pods(&cluster(r#""context": "c1""#), &k, None).is_err());
+    srv.deny.store(0, Ordering::SeqCst);
+
+    // список пространств имён: и пустые, когда читать его можно
+    srv.log.lock().unwrap().clear();
+    let (a, _, ns) = list_pods_uids(&cluster(r#""context": "c1""#), &k, None).unwrap();
+    assert_eq!((a.pods.len(), ns.as_slice()), (3, ["shop-api", "shop-db", "shop-empty"].map(String::from).as_slice()));
+    assert_eq!(srv.log.lock().unwrap().iter().filter(|l| l.as_str() == "GET /api/v1/pods").count(), 1);
 
     // журнал: управляющие знаки вычищены; под не найден; чужое имя не уходит в запрос
     assert_eq!(pod_log(&k, None, "shop-api", "web-1", "app", 200).unwrap(), "line one\nline [31mtwo");
@@ -50,7 +67,7 @@ fn pods_logs_delete_over_tls() {
     assert_eq!(srv.log.lock().unwrap().len(), before);
 
     // UID берётся из списка подов; верный UID - под удалён, устаревший (под заменён) - 409 и понятный текст
-    let (_, uids) = list_pods_uids(&cluster(r#""context": "c1""#), &k, None).unwrap();
+    let (_, uids, _) = list_pods_uids(&cluster(r#""context": "c1""#), &k, None).unwrap();
     assert_eq!(uids[&("shop-api".to_string(), "web-1".to_string())], WEB_UID);
     let stale = "00000000-0000-4000-8000-000000000000";
     assert!(pod_delete(&k, None, "shop-api", "web-1", stale).unwrap_err().contains("already replaced"));

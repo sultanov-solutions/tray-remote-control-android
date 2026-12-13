@@ -110,7 +110,7 @@ private fun kubeError(row: KubeRow?): String? = when (row) {
 
 /** Строка кластера на экране машин: точка, название, «N подов, M с ошибками» или причина. */
 @Composable
-fun ClusterRow(c: ClusterInfo, row: KubeRow?, onClick: () -> Unit) {
+fun ClusterRow(c: ClusterInfo, row: KubeRow?, saved: PodFilter?, onClick: () -> Unit) {
     val err = kubeError(row)
     LRow(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Dot(clusterDot(row))
@@ -121,8 +121,10 @@ fun ClusterRow(c: ClusterInfo, row: KubeRow?, onClick: () -> Unit) {
                 err != null -> Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 row is KubeRow.NoConfig -> Text(stringResource(R.string.kube_no_file), style = MaterialTheme.typography.bodyMedium)
                 row is KubeRow.Ready -> {
-                    val b = bad(row.a.pods)
-                    Text(if (b > 0) stringResource(R.string.cluster_pods_bad, row.a.pods.size, b) else stringResource(R.string.cluster_pods_n, row.a.pods.size), style = MaterialTheme.typography.bodyMedium)
+                    // считаются поды выбранных на телефоне пространств имён (поиск и «с ошибками» - временные, в счёт не входят)
+                    val shown = filterPods(row.a.pods, effectiveFilter(saved, row.a.settingsNamespaces, row.a.namespaces).copy(query = "", onlyBad = false), ::podNameMatches)
+                    val b = bad(shown)
+                    Text(if (b > 0) stringResource(R.string.cluster_pods_bad, shown.size, b) else stringResource(R.string.cluster_pods_n, shown.size), style = MaterialTheme.typography.bodyMedium)
                 }
             }
             if ((row as? KubeRow.Ready)?.a?.insecure == true || (row as? KubeRow.Error)?.insecure == true) Text("⚠ " + stringResource(R.string.kube_insecure), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -146,7 +148,8 @@ fun ClusterScreen(vm: MainViewModel, id: String, onPod: (ns: String, pod: String
     val import = rememberKubeconfigPicker(vm, id)
     val err = kubeError(row)
     // выбор подов помнится для каждого кластера
-    var f by remember(id) { mutableStateOf(vm.podFilter(id)) }
+    val ready = row as? KubeRow.Ready
+    var f by remember(id, ready != null) { mutableStateOf(effectiveFilter(vm.podFilter(id), ready?.a?.settingsNamespaces.orEmpty(), ready?.a?.namespaces.orEmpty())) }
     fun change(n: PodFilter) { f = n; vm.setPodFilter(id, n) }
     Scaffold(topBar = {
         TopAppBar(title = { Text(label) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } }, actions = {
@@ -163,8 +166,8 @@ fun ClusterScreen(vm: MainViewModel, id: String, onPod: (ns: String, pod: String
                 if ((row as? KubeRow.Ready)?.a?.insecure == true || (row as? KubeRow.Error)?.insecure == true) item { Text("⚠ " + stringResource(R.string.kube_insecure), color = MaterialTheme.colorScheme.error) }
                 if (row is KubeRow.Ready) {
                     items(row.a.warnings) { Text("⚠ $it", style = MaterialTheme.typography.bodySmall) }
-                    val all = row.a.pods.map { it.ns }.distinct().sorted()
-                    if (row.a.pods.isEmpty()) item { Text(stringResource(R.string.kube_no_pods)) } else item(key = "filter") {
+                    val all = row.a.namespaces
+                    if (row.a.pods.isEmpty() && all.isEmpty()) item { Text(stringResource(R.string.kube_no_pods)) } else item(key = "filter") {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             NamespacePicker(all, f.namespaces, { change(f.copy(namespaces = null)) }) { change(toggleNamespace(f, all, it)) }
                             OutlinedTextField(f.query, { change(f.copy(query = it)) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.pods_search)) }, singleLine = true)

@@ -409,13 +409,20 @@ fn names_ok(ns: &str, pod: &str, container: Option<&str>) -> Result<(), String> 
     }
 }
 
-/// Опрос кластера как у трея (`kube::poll`): все поды сразу или по каждому выбранному пространству имён.
+/// Самое большее подов и пространств имён при обходе по одному (как `MAX_PODS` в `kube.rs`).
+const MAX_PODS: usize = 3000;
+const MAX_NAMESPACES: usize = 50;
+
+/// Все поды кластера для телефона: фильтры настроек (пространства имён и шаблоны имён подов) не применяются,
+/// выбирает сам телефон.
 pub fn list_pods(c: &Cluster, k: &Creds, via: Option<&Session>) -> Result<kube::Answer, String> {
-    list_pods_uids(c, k, via).map(|(a, _)| a)
+    list_pods_uids(c, k, via).map(|(a, _, _)| a)
 }
 
-/// То же и UID подов (для удаления с условием), см. `pod_uids`.
-pub fn list_pods_uids(c: &Cluster, k: &Creds, via: Option<&Session>) -> Result<(kube::Answer, PodUids), String> {
+/// То же, UID подов (для удаления с условием, см. `pod_uids`) и пространства имён кластера (по возможности и пустые).
+/// Сначала один запрос ко всем пространствам имён; запрещён (403) - обход по одному: названные в настройках и все из
+/// списка пространств имён, если его читать можно.
+pub fn list_pods_uids(c: &Cluster, k: &Creds, via: Option<&Session>) -> Result<(kube::Answer, PodUids, Vec<String>), String> {
     let uids = std::cell::RefCell::new(HashMap::new());
     // ошибка: (запрет именно на это пространство имён, понятный текст)
     let ask = |ns: Option<&str>| -> Result<Vec<kube::Pod>, (bool, String)> {
@@ -431,13 +438,25 @@ pub fn list_pods_uids(c: &Cluster, k: &Creds, via: Option<&Session>) -> Result<(
         uids.borrow_mut().extend(pod_uids(&text));
         kube::parse_pods(&text).map_err(|e| (false, e))
     };
+    // список пространств имён нужен выпадающему списку; недоступен - не беда
+    let listed: Option<Vec<String>> = call(k, via, "GET", "/api/v1/namespaces", None).ok().and_then(|(st, body)| ok_body(st, body).ok()).and_then(|body| {
+        let v: Value = serde_json::from_slice(&body).ok()?;
+        Some(v["items"].as_array()?.iter().map(|n| str_of(&n["metadata"], "name")).filter(|n| kube::label_ok(n)).map(String::from).collect())
+    });
+    let from_settings: Vec<String> = c.only.iter().flatten().map(|(ns, _)| ns.clone()).collect();
     let mut answer = kube::Answer::default();
-    match &c.only {
-        None => {
-            answer.pods = ask(None).map_err(|(denied, e)| if denied { tr!("kube.e_choose_the_namespaces_in", e = e) } else { e })?;
-        }
-        Some(list) => {
-            for (ns, _) in list {
+    match ask(None) {
+        Ok(p) => answer.pods = p,
+        Err((true, e)) => {
+            let mut names = from_settings.clone();
+            names.extend(listed.iter().flatten().cloned());
+            let mut seen = std::collections::HashSet::new();
+            names.retain(|n| seen.insert(n.clone()));
+            names.truncate(MAX_NAMESPACES);
+            if names.is_empty() {
+                return Err(tr!("kube.e_choose_the_namespaces_in", e = e));
+            }
+            for ns in &names {
                 match ask(Some(ns)) {
                     Ok(p) => answer.pods.extend(p),
                     Err((true, e)) => answer.warnings.push(format!("{ns}: {e}")),
@@ -445,13 +464,23 @@ pub fn list_pods_uids(c: &Cluster, k: &Creds, via: Option<&Session>) -> Result<(
                     Err((false, e)) => return Err(e),
                 }
             }
-            if !list.is_empty() && answer.warnings.len() == list.len() {
+            if answer.warnings.len() == names.len() {
                 return Err(answer.warnings[0].clone());
             }
+            answer.pods.truncate(MAX_PODS);
+            answer.pods.sort_by(|a, b| a.ns.cmp(&b.ns).then_with(|| a.name.cmp(&b.name)));
         }
+        Err((false, e)) => return Err(e),
     }
-    answer.pods.retain(|p| kube::wanted(c, p));
-    Ok((answer, uids.into_inner()))
+    // `parse_pods` обрезает ответ на том же пределе
+    if answer.pods.len() >= MAX_PODS {
+        answer.warnings.push(t("phone.kube_too_many_pods").into());
+    }
+    let mut namespaces = listed.unwrap_or(from_settings);
+    namespaces.extend(answer.pods.iter().map(|p| p.ns.clone()));
+    namespaces.sort();
+    namespaces.dedup();
+    Ok((answer, uids.into_inner(), namespaces))
 }
 
 /// Последние `lines` строк журнала контейнера. Текст очищен от управляющих знаков (как всё от кластера).
@@ -526,6 +555,10 @@ pub struct ClusterAnswer {
     pub pods: Vec<PodInfo>,
     pub warnings: Vec<String>,
     pub insecure: bool,
+    /// Пространства имён кластера (и без подов) для выпадающего списка.
+    pub namespaces: Vec<String>,
+    /// Пространства имён, выбранные в настройках на компьютере: телефон предлагает их, пока своего выбора нет.
+    pub settings_namespaces: Vec<String>,
 }
 
 /// Контексты файла kubeconfig для выбора при импорте; `error` - файл не разобран.
@@ -591,7 +624,7 @@ fn failed(text: String) -> SshError {
 #[uniffi::export]
 #[allow(clippy::too_many_arguments)]
 pub fn cluster_pods(settings_text: String, cluster_id: String, kubeconfig: String, context: Option<String>, keys: Vec<PhoneKey>, default_key: Option<String>, signer: Arc<dyn KeySigner>, fingerprints: HashMap<String, String>) -> Result<ClusterAnswer, SshError> {
-    let failure = |error: String, insecure: bool| ClusterAnswer { error, pods: vec![], warnings: vec![], insecure };
+    let failure = |error: String, insecure: bool| ClusterAnswer { error, pods: vec![], warnings: vec![], insecure, namespaces: vec![], settings_namespaces: vec![] };
     let (cluster, creds, via) = match prepare(&settings_text, &cluster_id, &kubeconfig, context.as_deref(), &keys, default_key.as_deref(), &signer, &fingerprints)? {
         Ok(r) => r,
         Err(e) => return Ok(failure(e, false)),
@@ -599,7 +632,7 @@ pub fn cluster_pods(settings_text: String, cluster_id: String, kubeconfig: Strin
     let insecure = creds.insecure;
     Ok(match list_pods_uids(&cluster, &creds, via.as_deref()) {
         Err(e) => failure(e, insecure),
-        Ok((a, uids)) => {
+        Ok((a, uids, namespaces)) => {
             let now = kube::now();
             let pods = a
                 .pods
@@ -623,7 +656,7 @@ pub fn cluster_pods(settings_text: String, cluster_id: String, kubeconfig: Strin
                     },
                 })
                 .collect();
-            ClusterAnswer { error: String::new(), pods, warnings: a.warnings, insecure }
+            ClusterAnswer { error: String::new(), pods, warnings: a.warnings, insecure, namespaces, settings_namespaces: cluster.only.iter().flatten().map(|(ns, _)| ns.clone()).collect() }
         }
     })
 }

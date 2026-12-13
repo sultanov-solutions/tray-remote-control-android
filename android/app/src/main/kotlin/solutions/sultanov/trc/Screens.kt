@@ -108,7 +108,7 @@ fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onCluster: (Stri
                     if (s.clusters.isNotEmpty()) {
                         item { Header(R.string.clusters, Modifier.padding(horizontal = 16.dp)) }
                         items(s.clusters, key = { "k:" + it.id }) { c ->
-                            ClusterRow(c, s.kubeRows[c.id]) { onCluster(c.id) }
+                            ClusterRow(c, s.kubeRows[c.id], vm.podFilter(c.id)) { onCluster(c.id) }
                             HorizontalDivider()
                         }
                     }

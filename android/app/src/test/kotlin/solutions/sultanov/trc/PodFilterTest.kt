@@ -35,4 +35,11 @@ class PodFilterTest {
         assertEquals(setOf("b"), off.namespaces)
         assertNull(toggleNamespace(off, all, "a").namespaces)
     }
+
+    @Test fun settingsNamespacesUntilOwnChoice() {
+        val all = listOf("a", "b")
+        assertEquals(setOf("a"), effectiveFilter(null, listOf("a", "gone"), all).namespaces)
+        assertNull(effectiveFilter(null, listOf("gone"), all).namespaces)
+        assertNull(effectiveFilter(PodFilter(), listOf("a"), all).namespaces) // «Все» выбрано самим пользователем
+    }
 }
