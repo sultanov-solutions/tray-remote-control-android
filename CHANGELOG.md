@@ -2,7 +2,21 @@
 
 ## [Unreleased]
 
-- The logic shared with the tray now comes from the `trc-core` crate (git dependency) instead of copies synced from the tray; the core package is `trc-mobile-core`.
+## [0.2.0] - 2026-12-13
+
+Pod console and files, all pods of a cluster with filters, machine groups.
+
+### Added
+
+- Pods: console (the tray's launcher, bash or sh) and files (list, open and edit text, download, upload, rename, delete, folders) through the Kubernetes exec API, directly or through the cluster's jump machine.
+- Cluster screen: namespace drop-down with multi-select and search, pod search by text or `*` patterns (several, comma-separated), "only failing", remembered per cluster. The phone lists all pods of the cluster; the computer's namespace choice is only the initial selection.
+- Cluster settings on the phone: label, context and the jump machine (`via`).
+- Machine groups (from the tray's settings or set on the phone) shown as sections of the machine list.
+
+### Changed
+
+- The logic shared with the tray now comes from the `trc-core` crate (tag `core-v0.1.0`) instead of copies; the core package is `trc-mobile-core`.
+- Cluster buttons no longer squeeze into a circle on narrow screens.
 
 ## [0.1.0] - 2026-12-13
 
@@ -27,4 +41,5 @@ First release: the phone companion of Tray Remote Control.
 - Optional app lock with fingerprint or screen lock (on start and after a minute away).
 - No backups of the app's data; only the INTERNET and CAMERA (QR scan, optional) permissions.
 
+[0.2.0]: https://github.com/sultanov-solutions/tray-remote-control-android/releases/tag/v0.2.0
 [0.1.0]: https://github.com/sultanov-solutions/tray-remote-control-android/releases/tag/v0.1.0

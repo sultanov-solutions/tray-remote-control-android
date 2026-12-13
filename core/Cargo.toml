@@ -1,6 +1,6 @@
 [package]
 name = "trc-mobile-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Core of Tray Remote Control for Android: settings, polling, files; exposed to Kotlin through UniFFI"
 license = "MIT"
