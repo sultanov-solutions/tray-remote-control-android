@@ -58,6 +58,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      # кэш зависимостей Gradle: сборка меньше зависит от того, ответят ли репозитории пакетов
+      - uses: gradle/actions/setup-gradle@v4
       - name: Android NDK
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
@@ -69,7 +71,7 @@ jobs:
           TRC_KEY_ALIAS: ${{ secrets.TRC_KEY_ALIAS }}
           TRC_KEY_PASSWORD: ${{ secrets.TRC_KEY_PASSWORD }}
         # репозитории плагинов иногда не отвечают с раннеров GitHub: одна повторная попытка
-        run: ./gradlew --console=plain assembleStableRelease || { sleep 30; ./gradlew --console=plain assembleStableRelease; }
+        run: ./gradlew --console=plain assembleStableRelease || { sleep 60; ./gradlew --console=plain assembleStableRelease; }
         working-directory: android
       - name: Verify signatures and name the files
         run: |
