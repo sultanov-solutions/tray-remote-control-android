@@ -2,7 +2,7 @@
 
 Tray repository: https://github.com/sultanov-solutions/tray-remote-control
 
-Synced with the tray: `2cc2f4782d58e3f3ecb313d895642cfcd9e24333` (v0.6.0)
+Synced with the tray: `2b6629143fbcce4d942e2287226fe7c42f15018b` (v0.8.0)
 
 Shared logic is changed in the tray only; `.github/workflows/upstream-sync.yml` brings each tray
 release into these files (`scripts/upstream-sync.sh`). Phone-only code lives in other core files.

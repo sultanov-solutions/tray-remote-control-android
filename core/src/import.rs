@@ -115,7 +115,7 @@ fn preview(plain: &[u8], now: i64) -> Result<PairPreview, PairError> {
         }
     }
     Ok(PairPreview {
-        machines: cfg.machines.iter().map(|m| MachineInfo { id: m.id.clone(), label: m.label.clone(), local: m.local }).filter(|m| !m.local).collect(),
+        machines: cfg.machines.iter().map(|m| MachineInfo { id: m.id.clone(), label: m.label.clone(), group: m.group.clone(), local: m.local }).filter(|m| !m.local).collect(),
         problems: cfg.problems,
         settings,
         from: v.get("from").and_then(Value::as_str).unwrap_or("").chars().take(64).collect(),

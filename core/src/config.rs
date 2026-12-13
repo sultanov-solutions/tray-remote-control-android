@@ -99,6 +99,8 @@ pub struct Tunnel {
 pub struct Machine {
     pub id: String,
     pub label: String,
+    /// Группа в меню (подменю с этим названием); пусто - машина на верхнем уровне.
+    pub group: String,
     pub host: String,
     pub port: u16,
     pub user: String,
@@ -174,6 +176,8 @@ pub struct Config {
     pub editor: String,
     pub machines: Vec<Machine>,
     pub clusters: Vec<Cluster>,
+    /// «Быстрые ссылки» наверху меню, по порядку: (номер машины, номер её сайта через прокси).
+    pub quick: Vec<(usize, usize)>,
     /// Раз в день проверять, нет ли новой версии (запрос к GitHub).
     pub updates: bool,
     /// `"updates": "nightly"`: брать ночные сборки (выпуск `nightly`) вместо выпусков.
@@ -185,7 +189,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { refresh: 30, browser: String::new(), editor: String::new(), machines: Vec::new(), clusters: Vec::new(), updates: true, nightly: false, problems: Vec::new(), unreadable: false }
+        Config { refresh: 30, browser: String::new(), editor: String::new(), machines: Vec::new(), clusters: Vec::new(), quick: Vec::new(), updates: true, nightly: false, problems: Vec::new(), unreadable: false }
     }
 }
 
@@ -329,6 +333,7 @@ impl Config {
 
         let mut keys: Vec<(String, String)> = Vec::new();
         let mut show_local = true;
+        let mut quick: Vec<String> = Vec::new();
         for (k, v) in &root {
             match k.as_str() {
                 "refresh" => match text(v).parse::<u64>() {
@@ -370,6 +375,10 @@ impl Config {
                     _ => c.problems.push(crate::lang::t("config.keys_curly_braces_with_the").into()),
                 },
                 "machines" | "clusters" => {}
+                "quick" => match v {
+                    Value::Array(a) => quick = a.iter().map(text).collect(),
+                    _ => c.problems.push(crate::lang::t("config.quick_a_list_of_sites").into()),
+                },
                 "local" => show_local = v.as_bool().unwrap_or(true),
                 "updates" => match v {
                     Value::Bool(b) => c.updates = *b,
@@ -472,6 +481,19 @@ impl Config {
                 }
             }
         }
+        // быстрые ссылки: "машина/сайт", сайт - через прокси
+        for q in quick {
+            let found = q.split_once('/').and_then(|(mid, tid)| {
+                let i = c.machines.iter().position(|m| m.id.eq_ignore_ascii_case(mid))?;
+                let t = c.machines[i].tunnels.iter().position(|t| t.socks && t.id.eq_ignore_ascii_case(tid))?;
+                Some((i, t))
+            });
+            match found {
+                Some(x) if !c.quick.contains(&x) => c.quick.push(x),
+                Some(_) => {}
+                None => c.problems.push(tr!("config.quick_no_such_site_v1", v1 = clean(&q, 60))),
+            }
+        }
         c
     }
 }
@@ -566,6 +588,7 @@ fn parse_machine(id: &str, d: &Map<String, Value>, keys: &[(String, String)], pr
     let mut m = Machine {
         id: id.into(),
         label: id.into(),
+        group: String::new(),
         host: String::new(),
         port: 22,
         user: String::new(),
@@ -587,6 +610,7 @@ fn parse_machine(id: &str, d: &Map<String, Value>, keys: &[(String, String)], pr
                     m.label = clean(&s, 40);
                 }
             }
+            "group" => m.group = clean(&s, 40),
             "host" if safe_host(&s) => m.host = s,
             "host" => problems.push(tr!("config.preinvalid_host", pre = pre)),
             "port" => match port_of(v) {

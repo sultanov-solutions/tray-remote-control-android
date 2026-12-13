@@ -38,6 +38,8 @@ pub fn pod_name_matches(pattern: String, name: String) -> bool {
 pub struct MachineInfo {
     pub id: String,
     pub label: String,
+    /// Группа из настроек; пусто - без группы.
+    pub group: String,
     pub local: bool,
 }
 
@@ -69,7 +71,7 @@ pub fn parse_settings(text: String) -> SettingsSummary {
     // несуществующую машину `kube_api` сам отвергает в строке кластера
     let clusters = config::Config::from_text(&text).clusters.into_iter().map(|k| ClusterInfo { via: via_label(&k.via), id: k.id, label: k.label, context: k.context }).collect();
     SettingsSummary {
-        machines: c.machines.into_iter().map(|m| MachineInfo { id: m.id, label: m.label, local: m.local }).collect(),
+        machines: c.machines.into_iter().map(|m| MachineInfo { id: m.id, label: m.label, group: m.group, local: m.local }).collect(),
         clusters,
         problems: c.problems,
     }
@@ -287,13 +289,14 @@ pub fn session_forget(machine_id: String) {
     transport::forget(&machine_id);
 }
 
-/// Настройки глазами телефона для машин: раздел `clusters` не разбирается и замечания к нему (например,
+/// Настройки глазами телефона для машин: разделы `clusters` и `quick` не разбираются и замечания к нему (например,
 /// «via: такой машины нет») не показываются; кластеры разбирает `kube_api` по полному тексту.
 pub(crate) fn phone_config(text: &str) -> config::Config {
     let plain = config::strip_comments(text.trim_start_matches('\u{feff}'));
     match serde_json::from_str::<serde_json::Value>(&plain) {
         Ok(serde_json::Value::Object(mut m)) => {
             m.remove("clusters");
+            m.remove("quick");
             config::Config::from_text(&serde_json::Value::Object(m).to_string())
         }
         // разобрать не вышло - пусть замечание о разметке даст сам разбор
@@ -320,6 +323,11 @@ mod api_tests {
             "clusters": { "staging": { "kubeconfig": "/none", "via": "nowhere" } } }"#.into());
         assert!(c.problems.is_empty(), "{:?}", c.problems);
         assert_eq!(c.clusters.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["staging"]);
+        // быстрые ссылки трея на сайты через прокси телефон не показывает и замечаний к ним не даёт
+        let q = super::parse_settings(r#"{
+            "machines": { "dev": { "host": "10.0.0.1", "user": "u", "tunnels": { "wiki": { "type": "socks", "url": "http://example.com" } } } },
+            "quick": ["dev/wiki"] }"#.into());
+        assert!(q.problems.is_empty(), "{:?}", q.problems);
     }
 
     struct NoKeys;

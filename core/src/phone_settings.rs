@@ -84,6 +84,8 @@ pub fn merge_settings(phone: String, imported: String, deleted: Vec<String>, als
 pub struct MachineEdit {
     pub id: String,
     pub label: String,
+    /// Группа в списке машин; пусто - без группы.
+    pub group: String,
     pub host: String,
     pub port: u16,
     pub user: String,
@@ -117,7 +119,7 @@ pub fn machine_get(text: String, id: String) -> MachineEdit {
     let m = root.get("machines").and_then(|ms| ms.get(&id)).unwrap_or(&null);
     let port = m.get("port").and_then(|p| p.as_u64().or_else(|| p.as_str().and_then(|s| s.trim().parse().ok()))).and_then(|p| u16::try_from(p).ok()).unwrap_or(22);
     let s = |k| str_of(m, k).to_string();
-    MachineEdit { id, label: s("label"), host: s("host"), port, user: s("user"), jump: s("jump"), key: s("identity") }
+    MachineEdit { id, label: s("label"), group: s("group"), host: s("host"), port, user: s("user"), jump: s("jump"), key: s("identity") }
 }
 
 /// Создаёт (`old_id` пуст) или правит машину; допускается переименование (ссылки `jump` других машин
@@ -151,6 +153,7 @@ pub fn machine_put(text: String, old_id: Option<String>, edit: MachineEdit) -> R
     };
     let nonempty = |s: &str| (!s.trim().is_empty()).then(|| json!(s.trim()));
     set("label", nonempty(&edit.label));
+    set("group", nonempty(&edit.group));
     set("host", nonempty(&edit.host));
     set("user", nonempty(&edit.user));
     set("port", (edit.port != 22).then(|| json!(edit.port)));
@@ -324,12 +327,20 @@ mod tests {
         let e = machine_get(t.clone(), "web2".into());
         let t = machine_put(t.clone(), Some("web2".into()), MachineEdit { port: 22, key: String::new(), ..e }).unwrap();
         assert!(v(&t)["machines"]["web2"].get("port").is_none() && v(&t)["machines"]["web2"].get("identity").is_none());
+        // группа пишется и при пустом значении удаляется
+        let e = machine_get(t.clone(), "web2".into());
+        let t = machine_put(t, Some("web2".into()), MachineEdit { group: " Prod ".into(), ..e }).unwrap();
+        assert_eq!(v(&t)["machines"]["web2"]["group"], "Prod");
+        let e = machine_get(t.clone(), "web2".into());
+        assert_eq!(e.group, "Prod");
+        let t = machine_put(t, Some("web2".into()), MachineEdit { group: String::new(), ..e }).unwrap();
+        assert!(v(&t)["machines"]["web2"].get("group").is_none());
     }
 
     #[test]
     fn put_create_and_errors() {
         crate::lang::pin("en");
-        let new = |id: &str, host: &str| MachineEdit { id: id.into(), label: "N".into(), host: host.into(), port: 22, user: "u".into(), jump: String::new(), key: String::new() };
+        let new = |id: &str, host: &str| MachineEdit { id: id.into(), label: "N".into(), group: String::new(), host: host.into(), port: 22, user: "u".into(), jump: String::new(), key: String::new() };
         let t = machine_put(PHONE.into(), None, new("n1", "10.0.0.9")).unwrap();
         assert_eq!(v(&t)["machines"]["n1"]["host"], "10.0.0.9");
         for (old, e) in [(None, new("web", "10.0.0.9")), (None, new("bad name", "10.0.0.9")), (None, new("n2", "bad host!")), (Some("nope".to_string()), new("n2", "10.0.0.9")), (Some("db".to_string()), new("web", "10.0.0.9"))] {

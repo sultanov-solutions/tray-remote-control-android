@@ -107,6 +107,9 @@
     <string name="f_port">Port</string>
     <string name="f_user">User</string>
     <string name="f_jump">Jump host</string>
+    <string name="f_group">Group</string>
+    <string name="f_group_existing">Existing groups</string>
+    <string name="group_none">No group</string>
     <string name="f_key">Key</string>
     <string name="key_auto">Automatic (by name / default)</string>
     <string name="jump_direct">Directly</string>

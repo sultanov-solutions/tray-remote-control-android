@@ -62,9 +62,10 @@ internal fun Pick(label: String, shown: String, options: List<Pair<String, Strin
 @Composable
 fun MachineSettingsScreen(vm: MainViewModel, id: String?, onDeleted: () -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
-    val start = remember(id) { if (id == null) MachineEdit("", "", "", 22u, "", "", "") else vm.machineEdit(id) }
+    val start = remember(id) { if (id == null) MachineEdit("", "", "", "", 22u, "", "", "") else vm.machineEdit(id) }
     var name by remember(id) { mutableStateOf(start.id) }
     var label by remember(id) { mutableStateOf(start.label) }
+    var group by remember(id) { mutableStateOf(start.group) }
     var host by remember(id) { mutableStateOf(start.host) }
     var port by remember(id) { mutableStateOf(start.port.toString()) }
     var user by remember(id) { mutableStateOf(start.user) }
@@ -88,6 +89,9 @@ fun MachineSettingsScreen(vm: MainViewModel, id: String?, onDeleted: () -> Unit,
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.f_name)) }, singleLine = true)
             OutlinedTextField(label, { label = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.f_label)) }, singleLine = true)
+            OutlinedTextField(group, { group = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.f_group)) }, singleLine = true)
+            val groups = s.machines.map { it.group }.filter { it.isNotEmpty() }.distinct()
+            if (groups.isNotEmpty()) Pick(stringResource(R.string.f_group_existing), group.ifEmpty { stringResource(R.string.group_none) }, listOf("" to stringResource(R.string.group_none)) + groups.map { it to it }) { group = it }
             OutlinedTextField(host, { host = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.f_address)) }, singleLine = true)
             OutlinedTextField(port, { port = it.filter(Char::isDigit).take(5) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.f_port)) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.f_user)) }, singleLine = true)
@@ -95,7 +99,7 @@ fun MachineSettingsScreen(vm: MainViewModel, id: String?, onDeleted: () -> Unit,
             Pick(stringResource(R.string.f_key), key.ifEmpty { auto }, listOf("" to auto) + vm.keyNames().map { it to it }) { key = it }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button({
-                error = vm.saveMachine(id, MachineEdit(name, label, host, (port.toIntOrNull() ?: 0).coerceAtMost(65535).toUShort(), user, jump, key))
+                error = vm.saveMachine(id, MachineEdit(name, label, group, host, (port.toIntOrNull() ?: 0).coerceAtMost(65535).toUShort(), user, jump, key))
                 if (error == null) onBack()
             }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.save)) }
             if (id != null) {

@@ -100,9 +100,17 @@ fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onCluster: (Stri
                         s.settings == null || s.machines.isEmpty() ->
                             item { Empty(stringResource(if (s.settings == null) R.string.empty_settings else R.string.empty_machines), R.string.import_settings, importSettings) }
                         s.keys.isEmpty() -> item { Empty(stringResource(R.string.empty_key), R.string.open_keys, onKeys) }
-                        else -> items(s.machines, key = { it.id }) { m ->
-                            MachineRow(m.label, s.rows[m.id] ?: Row.Polling, { onEdit(m.id) }) { onOpen(m.id) }
-                            HorizontalDivider()
+                        else -> {
+                            // без группы - сверху без заголовка, затем группы в порядке первого появления в файле
+                            val byGroup = s.machines.groupBy { it.group }
+                            (listOf("") + byGroup.keys.filter { it.isNotEmpty() }).forEach { g ->
+                                val ms = byGroup[g] ?: return@forEach
+                                if (g.isNotEmpty()) item(key = "g:$g") { Text(g, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)) }
+                                items(ms, key = { it.id }) { m ->
+                                    MachineRow(m.label, s.rows[m.id] ?: Row.Polling, { onEdit(m.id) }) { onOpen(m.id) }
+                                    HorizontalDivider()
+                                }
+                            }
                         }
                     }
                     if (s.clusters.isNotEmpty()) {

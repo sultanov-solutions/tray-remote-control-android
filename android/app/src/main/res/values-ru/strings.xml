@@ -107,6 +107,9 @@
     <string name="f_port">Порт</string>
     <string name="f_user">Пользователь</string>
     <string name="f_jump">Машина входа</string>
+    <string name="f_group">Группа</string>
+    <string name="f_group_existing">Существующие группы</string>
+    <string name="group_none">Без группы</string>
     <string name="f_key">Ключ</string>
     <string name="key_auto">Автоматически (по имени / по умолчанию)</string>
     <string name="jump_direct">Напрямую</string>
