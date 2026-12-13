@@ -189,7 +189,7 @@
     <string name="ns_all">Все пространства имён</string>
     <string name="ns_some">Пространства имён: %1$d из %2$d</string>
     <string name="ns_search">Найти пространство имён</string>
-    <string name="pods_search">Поды: текст или шаблон со *</string>
+    <string name="pods_search">Поды: текст или шаблон со *, несколько - через запятую</string>
     <string name="only_failing">Только с ошибками</string>
     <string name="kube_no_file">kubeconfig не импортирован</string>
     <string name="kube_import">Импортировать kubeconfig</string>

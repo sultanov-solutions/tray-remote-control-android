@@ -42,4 +42,15 @@ class PodFilterTest {
         assertNull(effectiveFilter(null, listOf("gone"), all).namespaces)
         assertNull(effectiveFilter(PodFilter(), listOf("a"), all).namespaces) // «Все» выбрано самим пользователем
     }
+
+    @org.junit.Test
+    fun severalPatternsAndAllToggle() {
+        val g = { p: String, n: String -> Regex(p.replace(".", "\\.").replace("*", ".*")).matches(n) }
+        org.junit.Assert.assertTrue(podMatches("imarket-toolbox-*, octane", "imarket-octane-1", g))
+        org.junit.Assert.assertTrue(podMatches("imarket-toolbox-*,", "imarket-toolbox-x", g))
+        org.junit.Assert.assertFalse(podMatches("a*, b*", "c1", g))
+        val f = PodFilter()
+        org.junit.Assert.assertEquals(emptySet<String>(), toggleAllNamespaces(f).namespaces)
+        org.junit.Assert.assertNull(toggleAllNamespaces(toggleAllNamespaces(f)).namespaces)
+    }
 }

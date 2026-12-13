@@ -169,7 +169,7 @@ fun ClusterScreen(vm: MainViewModel, id: String, onPod: (ns: String, pod: String
                     val all = row.a.namespaces
                     if (row.a.pods.isEmpty() && all.isEmpty()) item { Text(stringResource(R.string.kube_no_pods)) } else item(key = "filter") {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            NamespacePicker(all, f.namespaces, { change(f.copy(namespaces = null)) }) { change(toggleNamespace(f, all, it)) }
+                            NamespacePicker(all, f.namespaces, { change(toggleAllNamespaces(f)) }) { change(toggleNamespace(f, all, it)) }
                             OutlinedTextField(f.query, { change(f.copy(query = it)) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.pods_search)) }, singleLine = true)
                             FilterChip(f.onlyBad, { change(f.copy(onlyBad = !f.onlyBad)) }, { Text(stringResource(R.string.only_failing)) })
                         }

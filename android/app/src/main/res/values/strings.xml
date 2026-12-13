@@ -189,7 +189,7 @@
     <string name="ns_all">All namespaces</string>
     <string name="ns_some">Namespaces: %1$d of %2$d</string>
     <string name="ns_search">Find a namespace</string>
-    <string name="pods_search">Pods: text or pattern with *</string>
+    <string name="pods_search">Pods: text or pattern with *, several - comma-separated</string>
     <string name="only_failing">Only failing</string>
     <string name="kube_no_file">kubeconfig not imported</string>
     <string name="kube_import">Import kubeconfig</string>
