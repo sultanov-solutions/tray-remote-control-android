@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row as LRow
 import androidx.compose.foundation.layout.Spacer
@@ -151,7 +152,8 @@ fun ClusterScreen(vm: MainViewModel, id: String, onPod: (ns: String, pod: String
                 s.clusters.firstOrNull { it.id == id }?.via?.takeIf { it.isNotEmpty() }?.let { item { Text(stringResource(R.string.kube_via, it), style = MaterialTheme.typography.bodySmall) } }
                 if (err != null) item { Text(err, color = MaterialTheme.colorScheme.error) }
                 if (row is KubeRow.NoConfig) item { Button(import) { Text(stringResource(R.string.kube_import)) } }
-                if (row is KubeRow.Error) item { LRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedButton(import) { Text(stringResource(R.string.kube_replace)) }; OutlinedButton(onEdit) { Text(stringResource(R.string.kube_change_via)) } } }
+                // кнопки друг под другом во всю ширину: в строку длинные подписи не помещаются
+                if (row is KubeRow.Error) item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedButton(onEdit, Modifier.fillMaxWidth()) { Text(stringResource(R.string.kube_change_via)) }; OutlinedButton(import, Modifier.fillMaxWidth()) { Text(stringResource(R.string.kube_replace)) } } }
                 if ((row as? KubeRow.Ready)?.a?.insecure == true || (row as? KubeRow.Error)?.insecure == true) item { Text("⚠ " + stringResource(R.string.kube_insecure), color = MaterialTheme.colorScheme.error) }
                 if (row is KubeRow.Ready) {
                     items(row.a.warnings) { Text("⚠ $it", style = MaterialTheme.typography.bodySmall) }
@@ -331,7 +333,8 @@ fun ClusterSettingsRow(vm: MainViewModel, c: ClusterInfo, row: KubeRow?, onEdit:
         if (c.via.isNotEmpty()) Text(stringResource(R.string.kube_via, c.via), style = MaterialTheme.typography.bodySmall)
         if ((row as? KubeRow.Ready)?.a?.insecure == true || (row as? KubeRow.Error)?.insecure == true) Text("⚠ " + stringResource(R.string.kube_insecure), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         Text(stringResource(if (has) R.string.kube_imported else R.string.kube_no_file), style = MaterialTheme.typography.bodySmall)
-        LRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        // кнопки переносятся на следующую строку, если не помещаются
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(onEdit) { Text(stringResource(R.string.cluster_settings)) }
             TextButton(import) { Text(stringResource(if (has) R.string.kube_replace else R.string.kube_import)) }
             if (has) TextButton({ remove = true }) { Text(stringResource(R.string.kube_remove), color = MaterialTheme.colorScheme.error) }
