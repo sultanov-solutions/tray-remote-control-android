@@ -186,6 +186,11 @@
     <string name="clusters">Кластеры</string>
     <string name="cluster_pods_n">Подов: %1$d</string>
     <string name="cluster_pods_bad">Подов: %1$d, с ошибками: %2$d</string>
+    <string name="ns_all">Все пространства имён</string>
+    <string name="ns_some">Пространства имён: %1$d из %2$d</string>
+    <string name="ns_search">Найти пространство имён</string>
+    <string name="pods_search">Поды: текст или шаблон со *</string>
+    <string name="only_failing">Только с ошибками</string>
     <string name="kube_no_file">kubeconfig не импортирован</string>
     <string name="kube_import">Импортировать kubeconfig</string>
     <string name="kube_replace">Заменить kubeconfig</string>

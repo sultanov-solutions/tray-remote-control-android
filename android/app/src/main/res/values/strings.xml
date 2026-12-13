@@ -186,6 +186,11 @@
     <string name="clusters">Clusters</string>
     <string name="cluster_pods_n">%1$d pods</string>
     <string name="cluster_pods_bad">%1$d pods, %2$d failing</string>
+    <string name="ns_all">All namespaces</string>
+    <string name="ns_some">Namespaces: %1$d of %2$d</string>
+    <string name="ns_search">Find a namespace</string>
+    <string name="pods_search">Pods: text or pattern with *</string>
+    <string name="only_failing">Only failing</string>
     <string name="kube_no_file">kubeconfig not imported</string>
     <string name="kube_import">Import kubeconfig</string>
     <string name="kube_replace">Replace kubeconfig</string>

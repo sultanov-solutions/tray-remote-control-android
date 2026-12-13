@@ -26,6 +26,12 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Подходит ли имя пода под фильтр со звёздочками (то же сравнение, что у фильтров в трее; только телефон).
+#[uniffi::export]
+pub fn pod_name_matches(pattern: String, name: String) -> bool {
+    kube::glob(&pattern, &name)
+}
+
 /// Машина из файла настроек для списка на экране. Машины с `local` (этот компьютер) приложение
 /// пропускает: на телефоне такой нет.
 #[derive(uniffi::Record)]

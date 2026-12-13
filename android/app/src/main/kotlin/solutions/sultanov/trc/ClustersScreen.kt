@@ -28,6 +28,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -65,6 +67,7 @@ import uniffi.trc_core.ClusterEdit
 import uniffi.trc_core.ClusterInfo
 import uniffi.trc_core.PodHealth
 import uniffi.trc_core.PodInfo
+import uniffi.trc_core.podNameMatches
 
 // Цвета точек как в трее: хорошо, завершён, ждёт, плохо
 private val Good = Color(0xFF2E9E4F)
@@ -142,6 +145,9 @@ fun ClusterScreen(vm: MainViewModel, id: String, onPod: (ns: String, pod: String
     val row = s.kubeRows[id] ?: KubeRow.Polling
     val import = rememberKubeconfigPicker(vm, id)
     val err = kubeError(row)
+    // выбор подов помнится для каждого кластера
+    var f by remember(id) { mutableStateOf(vm.podFilter(id)) }
+    fun change(n: PodFilter) { f = n; vm.setPodFilter(id, n) }
     Scaffold(topBar = {
         TopAppBar(title = { Text(label) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } }, actions = {
             IconButton(onEdit) { Icon(Icons.Default.Settings, stringResource(R.string.cluster_settings)) }
@@ -157,8 +163,17 @@ fun ClusterScreen(vm: MainViewModel, id: String, onPod: (ns: String, pod: String
                 if ((row as? KubeRow.Ready)?.a?.insecure == true || (row as? KubeRow.Error)?.insecure == true) item { Text("⚠ " + stringResource(R.string.kube_insecure), color = MaterialTheme.colorScheme.error) }
                 if (row is KubeRow.Ready) {
                     items(row.a.warnings) { Text("⚠ $it", style = MaterialTheme.typography.bodySmall) }
-                    if (row.a.pods.isEmpty()) item { Text(stringResource(R.string.kube_no_pods)) }
-                    row.a.pods.groupBy { it.ns }.forEach { (ns, pods) ->
+                    val all = row.a.pods.map { it.ns }.distinct().sorted()
+                    if (row.a.pods.isEmpty()) item { Text(stringResource(R.string.kube_no_pods)) } else item(key = "filter") {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            NamespacePicker(all, f.namespaces, { change(f.copy(namespaces = null)) }) { change(toggleNamespace(f, all, it)) }
+                            OutlinedTextField(f.query, { change(f.copy(query = it)) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.pods_search)) }, singleLine = true)
+                            FilterChip(f.onlyBad, { change(f.copy(onlyBad = !f.onlyBad)) }, { Text(stringResource(R.string.only_failing)) })
+                        }
+                    }
+                    val shown = filterPods(row.a.pods, f, ::podNameMatches)
+                    if (row.a.pods.isNotEmpty() && shown.isEmpty()) item { Text(stringResource(R.string.kube_no_pods)) }
+                    shown.groupBy { it.ns }.forEach { (ns, pods) ->
                         item(key = "ns:$ns") {
                             LRow(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Dot(worstColor(pods))
@@ -180,6 +195,25 @@ fun ClusterScreen(vm: MainViewModel, id: String, onPod: (ns: String, pod: String
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Выпадающий список пространств имён: поиск по мере ввода, галочки, «все». `selected == null` - все. */
+@Composable
+private fun NamespacePicker(all: List<String>, selected: Set<String>?, onAll: () -> Unit, onToggle: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var find by remember { mutableStateOf("") }
+    Box {
+        OutlinedButton({ open = true }, Modifier.fillMaxWidth()) {
+            Text(if (selected == null) stringResource(R.string.ns_all) else stringResource(R.string.ns_some, selected.count { it in all }, all.size))
+        }
+        DropdownMenu(open, { open = false; find = "" }) {
+            OutlinedTextField(find, { find = it }, Modifier.padding(horizontal = 8.dp), label = { Text(stringResource(R.string.ns_search)) }, singleLine = true)
+            DropdownMenuItem({ LRow(verticalAlignment = Alignment.CenterVertically) { Checkbox(selected == null, null); Text(stringResource(R.string.ns_all)) } }, onAll)
+            all.filter { it.contains(find.trim(), ignoreCase = true) }.forEach { ns ->
+                DropdownMenuItem({ LRow(verticalAlignment = Alignment.CenterVertically) { Checkbox(selected == null || ns in selected, null); Text(ns) } }, { onToggle(ns) })
             }
         }
     }
