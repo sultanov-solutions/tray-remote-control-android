@@ -292,6 +292,7 @@ pub(crate) fn phone_config(text: &str) -> config::Config {
         Ok(serde_json::Value::Object(mut m)) => {
             m.remove("clusters");
             m.remove("quick");
+            m.remove("programs"); // программы компьютера (быстрые ссылки трея): пути с компьютера, телефону не нужны
             config::Config::from_text(&serde_json::Value::Object(m).to_string())
         }
         // разобрать не вышло - пусть замечание о разметке даст сам разбор
@@ -318,7 +319,7 @@ mod api_tests {
         // быстрые ссылки трея на сайты через прокси телефон не показывает и замечаний к ним не даёт
         let q = super::parse_settings(r#"{
             "machines": { "dev": { "host": "10.0.0.1", "user": "u", "tunnels": { "wiki": { "type": "socks", "url": "http://example.com" } } } },
-            "quick": ["dev/wiki"] }"#.into());
+            "quick": ["dev/wiki"], "programs": [{ "label": "Editor", "path": "C:/no/such/editor.exe" }] }"#.into());
         assert!(q.problems.is_empty(), "{:?}", q.problems);
     }
 
