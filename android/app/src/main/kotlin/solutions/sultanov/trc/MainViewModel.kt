@@ -1,6 +1,10 @@
 package solutions.sultanov.trc
 
 import android.app.Application
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import java.io.File
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -132,6 +136,10 @@ data class PairState(val text: String? = null, val wrong: Int = 0, val busy: Boo
 const val PAIR_PREFIX = "TRC1:"
 const val PAIR_MAX_TRIES = 5
 
+class UpdateInfo(val version: String, val notes: String, val apkUrl: String, val shaUrl: String)
+
+data class UpdateState(val busy: Boolean = false, val found: UpdateInfo? = null, val message: String? = null, val dialog: Boolean = false, val waitPermission: Boolean = false)
+
 class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private val repo = Repo(app)
     private val _s = MutableStateFlow(UiState())
@@ -215,6 +223,68 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         reloadKeys()
         applySettings(repo.settingsText())
         refreshAll() // пока заблокировано, poll ничего не делает; после разблокировки опрос идёт заново
+    }
+
+    // --- обновление приложения (GitHub: выпуски или ночная сборка, см. Update.kt) ---
+    private val updatePrefs = app.getSharedPreferences("update", 0)
+    private val apkFile = File(app.cacheDir, "update/trc.apk")
+    private val _u = MutableStateFlow(UpdateState())
+    val update: StateFlow<UpdateState> = _u
+
+    init {
+        // тихая проверка обновления не чаще раза в сутки
+        if (System.currentTimeMillis() - updatePrefs.getLong("checked", 0) > 24 * 3600_000L) checkUpdate(false)
+    }
+
+    /** `manual`: из настроек, с ответом пользователю; тихая проверка молчит об ошибках. */
+    fun checkUpdate(manual: Boolean) {
+        if (_u.value.busy) return
+        _u.update { it.copy(busy = true, message = null) }
+        viewModelScope.launch {
+            val res = runCatching { withContext(Dispatchers.IO) { fetchRelease(BuildConfig.CHANNEL) } }
+            updatePrefs.edit().putLong("checked", System.currentTimeMillis()).apply()
+            val rel = res.getOrNull()
+            val apk = rel?.let { pickApk(it.assets.keys, Build.SUPPORTED_ABIS.toList()) }
+            val found = if (rel != null && apk != null && isUpdate(BuildConfig.CHANNEL, rel, BuildConfig.VERSION_NAME, BuildConfig.COMMIT))
+                UpdateInfo(if (BuildConfig.CHANNEL == "nightly") nightlyCommit(rel.notes)!!.take(7) else rel.tag.removePrefix("v"), rel.notes.lines().filterNot { it.startsWith("commit: ") }.joinToString("\n").trim(), rel.assets.getValue(apk), rel.assets[apk + ".sha256"] ?: "")
+            else null
+            _u.update { it.copy(busy = false, found = found, message = when {
+                !manual -> null
+                res.isFailure -> updateError(res.exceptionOrNull()!!)
+                found == null -> app.getString(R.string.update_none)
+                else -> null
+            }) }
+        }
+    }
+
+    private fun updateError(e: Throwable) = app.getString(if (e is RateLimited) R.string.update_rate_limited else R.string.update_failed, e.message ?: "")
+
+    fun showUpdate(on: Boolean) = _u.update { it.copy(dialog = on) }
+
+    /** Скачать, сверить сумму, установить; без разрешения на установку открывается экран системы, дальше - [updateResume]. */
+    fun installUpdate() {
+        val f = _u.value.found ?: return
+        _u.update { it.copy(dialog = false, busy = true, message = app.getString(R.string.update_downloading)) }
+        viewModelScope.launch {
+            val err = runCatching { withContext(Dispatchers.IO) { downloadApk(f.apkUrl, f.shaUrl, apkFile) } }.exceptionOrNull()
+            _u.update { it.copy(busy = false, message = err?.let(::updateError)) }
+            if (err == null) commitInstall()
+        }
+    }
+
+    private fun commitInstall() {
+        if (!app.packageManager.canRequestPackageInstalls()) {
+            _u.update { it.copy(waitPermission = true, message = app.getString(R.string.update_allow)) }
+            app.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + app.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } else {
+            _u.update { it.copy(waitPermission = false, message = null) }
+            runCatching { installApk(app, apkFile) }.onFailure { e -> _u.update { it.copy(message = updateError(e)) } }
+        }
+    }
+
+    /** Вернулись с экрана «установка из неизвестных источников»: продолжаем, если разрешили. */
+    fun updateResume() {
+        if (_u.value.waitPermission && app.packageManager.canRequestPackageInstalls()) commitInstall()
     }
 
     private fun reloadKeys() = _s.update { it.copy(keys = repo.keys(), defaultKey = repo.defaultKeyId()) }

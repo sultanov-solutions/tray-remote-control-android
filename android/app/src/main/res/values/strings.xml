@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_label">TRC</string>
     <string name="app_title">Tray Remote Control</string>
     <string name="menu">Menu</string>
     <string name="back">Back</string>
@@ -226,4 +225,16 @@
     <string name="pod_restart_text">The pod is deleted; its controller creates a new one. A pod that nothing manages is gone for good.</string>
     <string name="pod_restart_button">Restart</string>
     <string name="pod_restarted">Pod deleted: %1$s</string>
+    <string name="update_title">App update</string>
+    <string name="update_current">Installed version: %1$s</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_available">Version %1$s available</string>
+    <string name="update_action">Update</string>
+    <string name="update_install">Download and install</string>
+    <string name="update_none">You have the latest version.</string>
+    <string name="update_downloading">Downloading the update…</string>
+    <string name="update_allow">Allow installing apps from TRC in the system screen, then come back.</string>
+    <string name="update_rate_limited">GitHub has temporarily limited requests from this network. Try again later.</string>
+    <string name="update_failed">Update failed: %1$s</string>
+    <string name="update_install_failed">Install failed: %1$s</string>
 </resources>

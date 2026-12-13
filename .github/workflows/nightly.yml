@@ -1,0 +1,105 @@
+name: Nightly
+
+# После успешного CI на push в main собирает подписанное приложение "TRC β" (flavor beta) и кладёт его
+# в пре-релиз "nightly" (тег переезжает на коммит). Строка "commit: <sha>" пишется в описание
+# последней, когда все файлы загружены: приложение обновляется, только когда она отличается от его коммита.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+env:
+  SHA: ${{ github.event.workflow_run.head_sha }}
+  NDK: 30.0.16248370
+  CARGO_NDK: 4.1.2
+
+# две ночные сборки не гоняются за один релиз
+concurrency:
+  group: nightly
+
+permissions:
+  contents: write
+
+jobs:
+  nightly:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0 # git rev-list --count для versionCode
+      - name: Check the signing secrets
+        env:
+          KS: ${{ secrets.TRC_KEYSTORE_BASE64 }}
+          PW: ${{ secrets.TRC_KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.TRC_KEY_ALIAS }}
+          KPW: ${{ secrets.TRC_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KS" ] || [ -z "$PW" ] || [ -z "$ALIAS" ] || [ -z "$KPW" ]; then
+            echo "::error::Nightly needs the secrets TRC_KEYSTORE_BASE64, TRC_KEYSTORE_PASSWORD, TRC_KEY_ALIAS, TRC_KEY_PASSWORD (see docs/release.md)"
+            exit 1
+          fi
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/trc.jks"
+          echo "TRC_KEYSTORE_FILE=$RUNNER_TEMP/trc.jks" >> "$GITHUB_ENV"
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --locked --version "$CARGO_NDK"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Android NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" "build-tools;36.0.0" "ndk;$NDK"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+      - name: Beta APKs
+        env:
+          TRC_KEYSTORE_PASSWORD: ${{ secrets.TRC_KEYSTORE_PASSWORD }}
+          TRC_KEY_ALIAS: ${{ secrets.TRC_KEY_ALIAS }}
+          TRC_KEY_PASSWORD: ${{ secrets.TRC_KEY_PASSWORD }}
+        # репозитории плагинов иногда не отвечают с раннеров GitHub: одна повторная попытка
+        run: ./gradlew --console=plain assembleBetaRelease || { sleep 30; ./gradlew --console=plain assembleBetaRelease; }
+        working-directory: android
+      - name: Verify signatures and name the files
+        run: |
+          mkdir dist
+          for f in android/app/build/outputs/apk/beta/release/*.apk; do
+            n=$(basename "$f")
+            case "$n" in *unsigned*) echo "::error::$n is not signed"; exit 1 ;; esac
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$f"
+            # app-beta-arm64-v8a-release.apk -> trc-android-beta-arm64-v8a.apk
+            cp "$f" "dist/trc-android-${n#app-}"
+          done
+          cd dist
+          for f in trc-android-beta-*-release.apk; do mv "$f" "${f%-release.apk}.apk"; done
+          [ "$(ls | wc -l)" = 4 ] || { echo "::error::expected 4 APKs"; ls; exit 1; }
+          for a in *.apk; do sha256sum "$a" > "$a.sha256"; done
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # тег следует за main; описание с commit: - только после всех загрузок
+          git tag -f nightly "$SHA" && git push -f origin refs/tags/nightly
+          gh release view nightly > /dev/null 2>&1 || gh release create nightly --prerelease --title "TRC β nightly ${SHA:0:7}" --notes "Building..." --verify-tag
+          # GitHub sometimes answers 500 on an upload: three tries
+          ok=
+          for try in 1 2 3; do
+            gh release upload nightly dist/* --clobber && { ok=1; break; }
+            sleep $((try * 20))
+          done
+          [ -n "$ok" ] || exit 1
+          {
+            echo "Not a release: the newest build of main (app TRC β), for checking before a release."
+            echo
+            echo "commit: $SHA"
+            echo
+            echo "Changes:"
+            awk '/^## \[Unreleased\]/{p=1; next} /^## \[/{p=0} p' CHANGELOG.md
+          } > notes.md
+          gh release edit nightly --title "TRC β nightly ${SHA:0:7}" --notes-file notes.md --prerelease

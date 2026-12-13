@@ -27,6 +27,18 @@ choose `arm64-v8a`; `armeabi-v7a` is for old 32-bit phones, `x86_64` for emulato
 signed with the project key (`apksigner verify --print-certs <apk>`). Updates install over the previous
 version.
 
+### Updates and the beta app
+
+The app updates itself: Settings, "Check for updates" (and a quiet check once a day on opening); a found
+update shows a banner on the Machines screen, with the release notes before installing. The APK for the
+phone's processor is downloaded from this repository's releases, checked against its `.sha256` and
+installed by Android (the signature must match; the first time Android asks to allow installing apps
+from TRC).
+
+Two apps can live side by side: **TRC** (releases) and **TRC β** (`.beta`, orange icon): a build of every
+commit of `main` that passed CI, from the pre-release `nightly`. They keep separate data and each
+updates through its own channel.
+
 ## Repository
 
 - `core/` - `trc-mobile-core`, the phone part of the Rust core (the logic shared with the tray is the [trc-core](https://github.com/sultanov-solutions/trc-core) crate), exposed to Kotlin through UniFFI.

@@ -95,6 +95,7 @@ fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onCluster: (Stri
         }) { pad ->
             PullToRefreshBox(s.rows.values.any { it is Row.Polling } || s.kubeRows.values.any { it is KubeRow.Polling }, { vm.refreshAll() }, Modifier.padding(pad).fillMaxSize()) {
                 LazyColumn(Modifier.fillMaxSize()) {
+                    item { UpdateBanner(vm) }
                     if (s.problems.isNotEmpty()) item { Problems(s.problems) }
                     when {
                         s.settings == null || s.machines.isEmpty() ->
@@ -382,10 +383,36 @@ fun SettingsScreen(vm: MainViewModel, onCluster: (String) -> Unit, onKeys: () ->
                 }
                 item { Header(R.string.language) }
                 item { Text(stringResource(R.string.language_hint), style = MaterialTheme.typography.bodySmall) }
+                item { Header(R.string.update_title) }
+                item { Text(stringResource(R.string.update_current, BuildConfig.VERSION_NAME), style = MaterialTheme.typography.bodySmall) }
+                item { UpdateBanner(vm) }
+                item {
+                    val u by vm.update.collectAsState()
+                    Button({ vm.checkUpdate(true) }, enabled = !u.busy) { Text(stringResource(R.string.update_check)) }
+                    u.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
                 item { TextButton(onLicenses) { Text(stringResource(R.string.licenses)) } }
             }
         }
     }
+}
+
+/** Плашка «Доступна версия X» и окно с описанием перед установкой. */
+@Composable
+internal fun UpdateBanner(vm: MainViewModel) {
+    val u by vm.update.collectAsState()
+    val f = u.found ?: return
+    LRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.update_available, f.version), Modifier.weight(1f))
+        TextButton({ vm.showUpdate(true) }, enabled = !u.busy) { Text(stringResource(R.string.update_action)) }
+    }
+    if (u.dialog) AlertDialog(
+        onDismissRequest = { vm.showUpdate(false) },
+        title = { Text(stringResource(R.string.update_available, f.version)) },
+        text = { Text(f.notes.ifEmpty { "-" }, Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = { TextButton({ vm.installUpdate() }) { Text(stringResource(R.string.update_install)) } },
+        dismissButton = { TextButton({ vm.showUpdate(false) }) { Text(stringResource(R.string.cancel)) } },
+    )
 }
 
 /** Лицензии сторонних компонентов: текст THIRD_PARTY.md из assets. */

@@ -8,6 +8,8 @@ Publishing (push, tag) is done only on the owner's word. Pushing a tag `vX.Y.Z` 
 - One place: `trcVersion` in `android/gradle.properties`. `core/Cargo.toml` `version` must be the same
   (the Gradle task `checkCoreVersion` fails the build otherwise); keep `core/Cargo.lock` in step.
 - `versionName` = `trcVersion`.
+- Two Gradle flavors: `stable` (TRC, releases) and `beta` (TRC β, nightly builds). The release workflow builds only
+  `assembleStableRelease`; asset names are unchanged.
 - `versionCode` = `(major*10000 + minor*100 + patch) * 10 + abi`, abi: universal 0, armeabi-v7a 1,
   arm64-v8a 2, x86_64 3. For 0.1.0: 1000 (universal), 1001, 1002, 1003. Every next version is higher
   for every ABI; at most 100 patch / 100 minor numbers per level.
@@ -66,3 +68,18 @@ secret is missing, the release job fails with a message.
 `docker/build.sh release` builds the same APKs into `dist/`. With `TRC_KEYSTORE_FILE`,
 `TRC_KEYSTORE_PASSWORD`, `TRC_KEY_ALIAS`, `TRC_KEY_PASSWORD` set on the host they are signed; without
 them the files are named `*-release-unsigned.apk` and cannot be installed.
+
+## Nightly (TRC β)
+
+`.github/workflows/nightly.yml` runs after CI succeeded on a push to `main` (not on tags or pull requests; like
+every `workflow_run` workflow it runs from the file on `main`). It builds `assembleBetaRelease` signed with the same
+key, moves the tag `nightly` to the commit and fills the pre-release `nightly` with
+`trc-android-beta-<abi>.apk` (+ `universal`) and `.sha256`. The notes with the line `commit: <full sha>` are written
+only after every upload; the app treats a release without that line as "still building" and offers nothing.
+
+- App id `solutions.sultanov.trc.beta`, `versionName` = `<trcVersion>-beta+<short sha>`.
+- `versionCode` = `(git rev-list --count HEAD) * 10 + abi`: grows with every commit, so Android accepts each
+  nightly as an update (the checkout needs `fetch-depth: 0`). Locally the commit and the count come from
+  `TRC_COMMIT` / `TRC_COMMIT_COUNT` or from git; `docker/build.sh beta` passes them into the container.
+- The app compares `commit:` of the notes with `BuildConfig.COMMIT` built into it. A stable app checks
+  `releases/latest` and compares the tag with its version.

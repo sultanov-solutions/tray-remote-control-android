@@ -83,6 +83,11 @@ class MainActivity : FragmentActivity() {
         if (vm.locked.value) tryUnlock()
     }
 
+    override fun onResume() {
+        super.onResume()
+        vm.updateResume()
+    }
+
     override fun onDestroy() {
         vm.askAuth = null
         super.onDestroy()

@@ -4,9 +4,12 @@
 
 ## [0.2.0] - 2026-12-13
 
-Pod console and files, all pods of a cluster with filters, machine groups.
+Self-update, the TRC β app for nightly builds, pod console and files, all pods of a cluster with filters, machine groups.
 
 ### Added
+
+- Self-update in the app (Settings, "Check for updates"; a quiet check once a day; a banner with the release notes). The APK is checked by its SHA-256 and installed with the system installer.
+- A second app, TRC β (`solutions.sultanov.trc.beta`, own icon): nightly builds of `main` from the pre-release `nightly`, built by the new workflow `nightly.yml`.
 
 - Pods: console (the tray's launcher, bash or sh) and files (list, open and edit text, download, upload, rename, delete, folders) through the Kubernetes exec API, directly or through the cluster's jump machine.
 - Cluster screen: namespace drop-down with multi-select and search, pod search by text or `*` patterns (several, comma-separated), "only failing", remembered per cluster. The phone lists all pods of the cluster; the computer's namespace choice is only the initial selection.

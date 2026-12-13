@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_label">TRC</string>
     <string name="app_title">Tray Remote Control</string>
     <string name="menu">Меню</string>
     <string name="back">Назад</string>
@@ -226,4 +225,16 @@
     <string name="pod_restart_text">Под будет удалён, его контроллер создаст новый. Под без контроллера исчезнет насовсем.</string>
     <string name="pod_restart_button">Перезапустить</string>
     <string name="pod_restarted">Под удалён: %1$s</string>
+    <string name="update_title">Обновление приложения</string>
+    <string name="update_current">Установлена версия: %1$s</string>
+    <string name="update_check">Проверить обновления</string>
+    <string name="update_available">Доступна версия %1$s</string>
+    <string name="update_action">Обновить</string>
+    <string name="update_install">Скачать и установить</string>
+    <string name="update_none">Установлена последняя версия.</string>
+    <string name="update_downloading">Загружаю обновление…</string>
+    <string name="update_allow">Разрешите TRC устанавливать приложения на экране системы и вернитесь.</string>
+    <string name="update_rate_limited">GitHub временно ограничил запросы с этой сети. Повторите позже.</string>
+    <string name="update_failed">Не удалось обновить: %1$s</string>
+    <string name="update_install_failed">Не удалось установить: %1$s</string>
 </resources>

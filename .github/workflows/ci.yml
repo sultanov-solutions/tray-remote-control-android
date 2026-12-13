@@ -44,9 +44,9 @@ jobs:
           cargo install cargo-ndk --locked --version "$CARGO_NDK"
       - name: Debug APK
         # репозитории плагинов иногда не отвечают с раннеров GitHub: одна повторная попытка
-        run: ./gradlew --console=plain assembleDebug || { sleep 30; ./gradlew --console=plain assembleDebug; }
+        run: ./gradlew --console=plain assembleStableDebug || { sleep 30; ./gradlew --console=plain assembleStableDebug; }
         working-directory: android
       - uses: actions/upload-artifact@v4
         with:
           name: trc-android-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/stable/debug/app-stable-debug.apk

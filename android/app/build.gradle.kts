@@ -9,6 +9,11 @@ val abiCodes = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2, "x86_64" to 3)
 val (major, minor, patch) = trcVersion.split(".").map { it.toInt() }
 val baseCode = (major * 10000 + minor * 100 + patch) * 10
 
+// сборка "beta" (ночная): коммит и число коммитов - из окружения (CI, docker/build.sh) или из git; versionCode beta = число коммитов * 10 + abi
+fun git(vararg a: String) = runCatching { ProcessBuilder("git", *a).directory(rootDir).start().inputStream.bufferedReader().readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+val commit = System.getenv("TRC_COMMIT") ?: git("rev-parse", "HEAD") ?: "unknown"
+val commitCount = (System.getenv("TRC_COMMIT_COUNT") ?: git("rev-list", "--count", "HEAD"))?.toIntOrNull() ?: 1
+
 // подпись выпуска: ключ из переменных окружения; без них релизная сборка получается неподписанной (*-release-unsigned.apk)
 val signingEnv = listOf("TRC_KEYSTORE_FILE", "TRC_KEYSTORE_PASSWORD", "TRC_KEY_ALIAS", "TRC_KEY_PASSWORD").associateWith { System.getenv(it) }
 val canSign = signingEnv.values.all { !it.isNullOrEmpty() }
@@ -23,6 +28,22 @@ android {
         targetSdk = 37
         versionCode = baseCode
         versionName = trcVersion
+        buildConfigField("String", "COMMIT", "\"$commit\"")
+    }
+
+    // stable - выпуски (TRC), beta - ночные сборки main (TRC β) рядом с ним: другой applicationId, значок и подпись того же ключа
+    flavorDimensions += "channel"
+    productFlavors {
+        create("stable") {
+            dimension = "channel"
+            buildConfigField("String", "CHANNEL", "\"release\"")
+        }
+        create("beta") {
+            dimension = "channel"
+            applicationIdSuffix = ".beta"
+            versionNameSuffix = "-beta+${commit.take(7)}"
+            buildConfigField("String", "CHANNEL", "\"nightly\"")
+        }
     }
 
     signingConfigs {
@@ -54,7 +75,10 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     // привязки UniFFI не лежат в репозитории: их создаёт build-core.sh
     sourceSets["main"].kotlin.directories.add("build/generated/uniffi")
@@ -64,7 +88,7 @@ android {
 androidComponents.onVariants { variant ->
     variant.outputs.forEach { out ->
         val abi = out.filters.firstOrNull { it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI }?.identifier
-        out.versionCode.set(baseCode + (abiCodes[abi] ?: 0))
+        out.versionCode.set((if (variant.flavorName == "beta") commitCount * 10 else baseCode) + (abiCodes[abi] ?: 0))
     }
 }
 
@@ -107,5 +131,7 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.termux.terminal.view)
     testImplementation(libs.junit)
+    // в JVM-тестах org.json из android.jar - заглушка
+    testImplementation("org.json:json:20240303")
     implementation("${libs.jna.get()}@aar")
 }

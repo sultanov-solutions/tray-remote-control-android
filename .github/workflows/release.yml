@@ -69,16 +69,16 @@ jobs:
           TRC_KEY_ALIAS: ${{ secrets.TRC_KEY_ALIAS }}
           TRC_KEY_PASSWORD: ${{ secrets.TRC_KEY_PASSWORD }}
         # репозитории плагинов иногда не отвечают с раннеров GitHub: одна повторная попытка
-        run: ./gradlew --console=plain assembleRelease || { sleep 30; ./gradlew --console=plain assembleRelease; }
+        run: ./gradlew --console=plain assembleStableRelease || { sleep 30; ./gradlew --console=plain assembleStableRelease; }
         working-directory: android
       - name: Verify signatures and name the files
         run: |
           mkdir dist
-          for f in android/app/build/outputs/apk/release/*.apk; do
+          for f in android/app/build/outputs/apk/stable/release/*.apk; do
             n=$(basename "$f")
             case "$n" in *unsigned*) echo "::error::$n is not signed"; exit 1 ;; esac
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$f"
-            cp "$f" "dist/trc-android-${TAG}-${n#app-}"
+            cp "$f" "dist/trc-android-${TAG}-${n#app-stable-}"
           done
           [ "$(ls dist | wc -l)" = 4 ] || { echo "::error::expected 4 APKs"; ls dist; exit 1; }
           cd dist && for a in *.apk; do sha256sum "$a" > "$a.sha256"; done
