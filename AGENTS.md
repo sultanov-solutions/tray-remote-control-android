@@ -32,6 +32,7 @@ container). Build and test only through `docker/build.sh` (see README). Plan: `P
 - Settings checks, the poll script and its parser, name checks, ssh error texts, files, cluster
   helpers, texts and settings transfer live in the crate `trc-core`
   (https://github.com/sultanov-solutions/trc-core, git dependency in `core/Cargo.toml`). Change them
-  there, not here; both apps (tray and phone) must pass their tests before a core tag. Until the
-  tag `core-v0.1.0` exists the dependency is pinned by `rev`; then switch to `tag`.
+  there, not here; both apps (tray and phone) must pass their tests before a core tag. The dependency
+  is pinned by a core tag (`tag = "core-vX.Y.Z"`). Before a trc-core change that may affect the
+  tray, message the tray's session; a new tag only after both apps pass on that commit.
   Phone-only code lives in `transport.rs`, `phone_*.rs`, `lib.rs` and the like.
