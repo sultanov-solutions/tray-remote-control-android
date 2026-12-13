@@ -4,12 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  # синхронизация с треем прогоняет те же проверки на своей ветке, прежде чем попасть в main
-  workflow_call:
-    inputs:
-      ref:
-        type: string
-        required: true
 
 env:
   NDK: 30.0.16248370
@@ -20,8 +14,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
       - name: Rust
         run: rustup toolchain install stable --profile minimal -c clippy && rustup default stable
       - name: Test
@@ -35,8 +27,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

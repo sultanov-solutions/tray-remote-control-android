@@ -1,5 +1,5 @@
 [package]
-name = "trc-core"
+name = "trc-mobile-core"
 version = "0.1.0"
 edition = "2021"
 description = "Core of Tray Remote Control for Android: settings, polling, files; exposed to Kotlin through UniFFI"
@@ -19,8 +19,9 @@ required-features = ["cli"]
 cli = ["uniffi/cli"]
 
 [dependencies]
+# Общая логика трея и телефона (настройки, опрос, тексты, файлы, кластеры, перенос по QR)
+shared = { package = "trc-core", git = "https://github.com/sultanov-solutions/trc-core", rev = "63cd457317af66437ee22f73eb851e43ec7b09c7" }
 uniffi = "0.33"
-sys-locale = "0.3"
 serde_json = { version = "1", features = ["preserve_order"] }
 # Криптографию берём на ring, а не на aws-lc-rs (умолчание russh): aws-lc-rs тянет C-код и cmake для
 # каждой ABI Android, ring собирается cargo-ndk без лишнего. Набор шифров и обменов ключами - как в умолчании.
@@ -34,15 +35,9 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 # Стирание ключа и фразы-пароля из памяти после входа; уже в дереве зависимостей (через russh)
 zeroize = "1"
 
-# pair.rs (перенос настроек по QR, общий с треем): версии и признаки те же, что в трее
-argon2 = { version = "0.6", features = ["zeroize"] }
-aes-gcm = { version = "0.11", features = ["zeroize"] }
-miniz_oxide = "0.9"
+# kube_api (заголовок Basic, ключ WebSocket)
 base64 = "0.23"
 getrandom = "0.4"
-
-# files.rs (папки целиком, общий с треем): та же версия и признаки, что в трее
-tar = { version = "0.4", default-features = false }
 
 # kube_api.rs (кластеры Kubernetes, только телефон): TLS на rustls с ring (без aws-lc), корни - из kubeconfig,
 # а если их там нет - из webpki-roots; kubeconfig - YAML (yaml-rust2: чистый Rust, без serde и без libyaml)

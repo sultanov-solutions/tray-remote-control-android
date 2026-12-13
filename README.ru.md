@@ -30,7 +30,7 @@ APK подписаны ключом проекта (`apksigner verify --print-ce
 
 ## Репозиторий
 
-- `core/` - `trc-core`, библиотека на Rust, общая с треем, для Kotlin доступна через UniFFI.
+- `core/` - `trc-mobile-core`, телефонная часть ядра на Rust (общая с треем логика - крейт [trc-core](https://github.com/sultanov-solutions/trc-core)), для Kotlin доступна через UniFFI.
 - `android/` - приложение (Kotlin, Jetpack Compose).
 - `docker/` - контейнер сборки (JDK, Android SDK/NDK, Rust, cargo-ndk).
 

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The logic shared with the tray now comes from the `trc-core` crate (git dependency) instead of copies synced from the tray; the core package is `trc-mobile-core`.
+
 ## [0.1.0] - 2026-12-13
 
 First release: the phone companion of Tray Remote Control.

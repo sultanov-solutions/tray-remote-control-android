@@ -71,8 +71,8 @@ code `K7Q2-9MXP`, salt 16 × `0x11`, nonce 12 × `0x22`, plaintext
 `{"v":1,"settings":"{}","hosts":{},"from":"test","created":0}` → the QR text in the tray's test
 with the authenticated header gives
 `TRC1:AREREREREREREREREREREREiIiIiIiIiIiIiIiL0foQDVXSx5kma3o9Oi_n1r5nmt9gMy6dSTwjtbDSCKAB93rbn9t14YcXktzKUnj4r8EFRJOnAqF4Go4x4vXQ31jgG_YPFWKHKjVXxJZTGFTo`.
-Test `open()` on it, not `seal()` output: compressed bytes depend on the `miniz_oxide` version. The Android core gets `pair.rs` through the daily sync
-(`scripts/upstream-sync.sh` gains the line `src/pair.rs:core/src/pair.rs`).
+Test `open()` on it, not `seal()` output: compressed bytes depend on the `miniz_oxide` version. The Android core uses it through the `trc-core` crate.
+
 
 Crates (pure Rust, build for all tray targets and Android): `argon2`, `aes-gcm`, `miniz_oxide`
 (raw DEFLATE), `base64`, `getrandom`. QR drawing in the tray: `qrcode` crate → SVG/PNG in the

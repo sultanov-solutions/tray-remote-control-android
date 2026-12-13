@@ -454,7 +454,7 @@ pub fn list_pods_uids(c: &Cluster, k: &Creds, via: Option<&Session>) -> Result<(
             names.retain(|n| seen.insert(n.clone()));
             names.truncate(MAX_NAMESPACES);
             if names.is_empty() {
-                return Err(tr!("kube.e_choose_the_namespaces_in", e = e));
+                return Err(crate::tr!("kube.e_choose_the_namespaces_in", e = e));
             }
             for ns in &names {
                 match ask(Some(ns)) {

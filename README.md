@@ -29,7 +29,7 @@ version.
 
 ## Repository
 
-- `core/` - `trc-core`, Rust library shared with the tray, exposed to Kotlin through UniFFI.
+- `core/` - `trc-mobile-core`, the phone part of the Rust core (the logic shared with the tray is the [trc-core](https://github.com/sultanov-solutions/trc-core) crate), exposed to Kotlin through UniFFI.
 - `android/` - the app (Kotlin, Jetpack Compose).
 - `docker/` - build container (JDK, Android SDK/NDK, Rust, cargo-ndk).
 

@@ -6,8 +6,8 @@
 //! Контейнер Docker - как в трее: его «файлы» - это папки машины, подключённые к контейнеру
 //! (`files_container_folders`), а обычные операции идут по ssh на самой машине.
 
-use super::{explain, join, local_name_ok, name_ok, new_dir, parse_list, path_ok, pod_script, unpack, Tree};
-use super::{DELETE, DELETE_TREE, LIST, MAX_ANSWER, MAX_BYTES, MAX_ERRORS, MEASURE, MKDIR, PACK, READ, RENAME, WRITE};
+use shared::files::{explain, join, local_name_ok, name_ok, new_dir, parse_list, path_ok, pod_script, unpack, Tree};
+use shared::files::{DELETE, DELETE_TREE, LIST, MAX_ANSWER, MAX_BYTES, MAX_ERRORS, MEASURE, MKDIR, PACK, READ, RENAME, WRITE};
 use crate::actions::{find_container, session};
 use crate::kube_api::{pod_conn, Ev, Exec, PodConn};
 use crate::transport::{poll_machine, rt, Output, Session, SshError};

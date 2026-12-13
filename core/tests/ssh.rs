@@ -513,7 +513,7 @@ fn ecdsa_external_signer() {
 }
 
 struct Sink(std::sync::Mutex<Vec<u8>>);
-impl trc_core::files::phone::ByteSink for Sink {
+impl trc_core::phone_files::ByteSink for Sink {
     fn write(&self, data: Vec<u8>) -> Result<(), SshError> {
         self.0.lock().unwrap().extend(data);
         Ok(())
@@ -521,7 +521,7 @@ impl trc_core::files::phone::ByteSink for Sink {
 }
 /// Источник байт для загрузки: `data`, не больше `max` за раз; после `stop_after` байт просит отмену.
 struct Src(std::sync::Mutex<std::io::Cursor<Vec<u8>>>);
-impl trc_core::files::phone::ByteSource for Src {
+impl trc_core::phone_files::ByteSource for Src {
     fn read(&self, max: u32) -> Result<Vec<u8>, SshError> {
         use std::io::Read;
         let mut b = vec![0u8; max as usize];
@@ -532,7 +532,7 @@ impl trc_core::files::phone::ByteSource for Src {
 }
 /// Наблюдатель: ход в `.0`; `.1` - после скольки опросов `cancelled` просить отмену (0 - никогда), `.2` - число опросов.
 struct Obs(std::sync::atomic::AtomicU64, u64, std::sync::atomic::AtomicU64);
-impl trc_core::files::phone::TransferObserver for Obs {
+impl trc_core::phone_files::TransferObserver for Obs {
     fn progress(&self, done: u64, _: u64) {
         self.0.store(done, std::sync::atomic::Ordering::SeqCst);
     }
@@ -545,7 +545,7 @@ impl trc_core::files::phone::TransferObserver for Obs {
 #[ignore = "needs sshd and ssh-keygen (build container); run: docker/build.sh test"]
 #[allow(clippy::result_large_err)]
 fn files_on_machine() {
-    use trc_core::files::phone::*;
+    use trc_core::phone_files::*;
     trc_core::lang::pin("en");
     let dir = std::env::temp_dir().join(format!("trc-ssh-files-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -568,7 +568,7 @@ fn files_on_machine() {
     std::fs::create_dir_all(&work).unwrap();
     let w = work.display().to_string();
     macro_rules! call {
-        ($f:ident $(, $a:expr)*) => { trc_core::files::phone::$f(settings.clone(), "dev".into(), FilesTarget::Machine, keys(), Some("imported".into()), signer(), fps() $(, $a)*) };
+        ($f:ident $(, $a:expr)*) => { trc_core::phone_files::$f(settings.clone(), "dev".into(), FilesTarget::Machine, keys(), Some("imported".into()), signer(), fps() $(, $a)*) };
     }
     let err = |r: Result<(), SshError>| r.unwrap_err().to_string();
 
@@ -662,10 +662,10 @@ fn files_on_machine() {
     }
 
     // ключ хоста не обходится
-    let r = trc_core::files::phone::files_list(settings.clone(), "dev".into(), FilesTarget::Machine, keys(), Some("imported".into()), signer(), Default::default(), "~".into());
+    let r = trc_core::phone_files::files_list(settings.clone(), "dev".into(), FilesTarget::Machine, keys(), Some("imported".into()), signer(), Default::default(), "~".into());
     assert!(matches!(r, Err(SshError::HostKeyUnknown { .. })));
     // контейнер: плохое имя и чужое имя - отказ
-    let c = |n: &str| trc_core::files::phone::files_list(settings.clone(), "dev".into(), FilesTarget::Container { name: n.into() }, keys(), Some("imported".into()), signer(), fps(), "~".into());
+    let c = |n: &str| trc_core::phone_files::files_list(settings.clone(), "dev".into(), FilesTarget::Container { name: n.into() }, keys(), Some("imported".into()), signer(), fps(), "~".into());
     for bad in ["a b", "$(id)", "-rf", ""] {
         assert!(c(bad).unwrap_err().to_string().contains("invalid container name"), "{bad}");
     }
@@ -789,7 +789,7 @@ fn kubernetes_through_machine() {
     assert!(api.log.lock().unwrap().iter().any(|l| l.starts_with("DELETE ")));
     // консоль и файлы пода: exec по WebSocket идёт тем же каналом через машину
     {
-        use trc_core::files::phone::{files_list, FilesTarget};
+        use trc_core::phone_files::{files_list, FilesTarget};
         let pod_dir = dir.join("pod-files");
         std::fs::create_dir_all(&pod_dir).unwrap();
         std::fs::write(pod_dir.join("via.txt"), "x").unwrap();

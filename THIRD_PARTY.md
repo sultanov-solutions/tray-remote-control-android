@@ -12,6 +12,7 @@ each stays under its own license.
 | AndroidX: Activity, Navigation, Lifecycle, Biometric, CameraX | Apache-2.0 | |
 | Jetpack Compose (UI, Material 3, icons) | Apache-2.0 | |
 | Kotlin standard library | Apache-2.0 | |
+| `trc-core` (Rust crate, git dependency) | MIT | our own shared core, github.com/sultanov-solutions/trc-core |
 | Termux `terminal-view` and `terminal-emulator` | Apache-2.0 (see below) | terminal screen |
 
 Apache-2.0 text: https://www.apache.org/licenses/LICENSE-2.0

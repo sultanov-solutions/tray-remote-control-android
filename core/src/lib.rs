@@ -1,20 +1,15 @@
 // Ядро Tray Remote Control: общая логика трея и приложения для Android.
 // Kotlin видит его через UniFFI (привязки генерирует uniffi-bindgen из собранной библиотеки).
 
-#[macro_use]
-pub mod lang;
+// Общая логика живёт в крейте trc-core; пути `crate::config` и т. п. остаются прежними
+pub use shared::{config, files, kube, lang, pair, poll, ssh_text, tr};
 pub mod actions;
-pub mod config;
-pub mod files;
 pub mod keys;
 pub mod import;
-pub mod kube;
 pub mod kube_api;
-pub mod pair;
+pub mod phone_files;
 pub mod phone_lang;
 pub mod phone_settings;
-pub mod poll;
-pub mod ssh_text;
 pub mod term;
 pub mod transport;
 
@@ -303,9 +298,6 @@ pub(crate) fn phone_config(text: &str) -> config::Config {
         _ => config::Config::from_text(text),
     }
 }
-
-#[cfg(test)]
-mod tests;
 
 #[cfg(test)]
 mod api_tests {

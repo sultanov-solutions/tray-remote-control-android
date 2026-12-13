@@ -10,7 +10,7 @@ use kube_server::{kubeconfig, start, TOKEN};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use trc_core::files::phone::*;
+use trc_core::phone_files::*;
 use trc_core::term::{terminal_open, TermKind, TerminalSink};
 use trc_core::transport::SshError;
 use trc_core::{ImportedKey, KeySigner};

@@ -1,6 +1,6 @@
 # Tray Remote Control for Android: rules for agents
 
-Layout: `core/` (Rust, `trc-core`, UniFFI), `android/` (Kotlin + Compose), `docker/` (build
+Layout: `core/` (Rust, `trc-mobile-core`, UniFFI), `android/` (Kotlin + Compose), `docker/` (build
 container). Build and test only through `docker/build.sh` (see README). Plan: `PLAN.md`.
 
 ## Rules
@@ -22,20 +22,16 @@ container). Build and test only through `docker/build.sh` (see README). Plan: `P
 - Comments and doc comments in the code are in Russian.
 - Every user-visible string exists in both languages: a key in `core/lang-phone/{ru,en}.json` (`phone.*`,
   `ptr!("phone.x", name = v)` / `phone_lang::t`) in the core, `values/` and `values-ru/` in the app. Texts of
-  the tray (`core/lang/*.json`) are synced, not edited here.
+  the tray (`config.*`, `files.*` and so on) live in `trc-core` (`lang/*.json`), not here.
 - Anything from settings or machines that reaches a command line or a path is validated first;
   prefer argument lists to shells.
 - No new crate or library without a reason; release builds of the core are size-optimised.
 - Generated UniFFI bindings and `jniLibs` are never committed.
 
-**Stage 1 (code copied from the tray)**
-- Every file copied from the tray is listed in `UPSTREAM.md` with the tray commit and the changes,
-  so fixes can be carried over. Update it in the same commit as the copy.
-- **Shared logic is changed in the tray only** (settings checks, the poll script and its parser,
-  name checks, ssh error texts). The workflow `upstream-sync.yml` brings every tray release into the
-  copied core files (`scripts/upstream-sync.sh`: three-way merge; parts cut from the core stay cut;
-  `kube.rs` and `ssh_text.rs` follow only the functions they contain). Do not edit those parts here:
-  a change in the core is lost or conflicts at the next sync. Phone-only code lives in its own core
-  files (`transport.rs`, `lib.rs`).
-- A conflict or a red CI in "Sync with the tray" leaves the branch `auto/upstream` with a pull
-  request: resolve the `<<<<<<< core` / `>>>>>>> tray` markers there, run the tests, merge.
+**Shared logic (trc-core)**
+- Settings checks, the poll script and its parser, name checks, ssh error texts, files, cluster
+  helpers, texts and settings transfer live in the crate `trc-core`
+  (https://github.com/sultanov-solutions/trc-core, git dependency in `core/Cargo.toml`). Change them
+  there, not here; both apps (tray and phone) must pass their tests before a core tag. Until the
+  tag `core-v0.1.0` exists the dependency is pinned by `rev`; then switch to `tag`.
+  Phone-only code lives in `transport.rs`, `phone_*.rs`, `lib.rs` and the like.
