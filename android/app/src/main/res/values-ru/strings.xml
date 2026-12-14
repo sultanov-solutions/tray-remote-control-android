@@ -20,6 +20,7 @@
     <string name="sec_system">Система</string>
     <string name="sec_services">Службы</string>
     <string name="sec_containers">Контейнеры Docker</string>
+    <string name="f_conn_ip">Подключение к</string>
     <string name="f_host">Хост</string>
     <string name="f_os">Система</string>
     <string name="f_uptime">Время работы</string>
@@ -135,6 +136,15 @@
     <string name="svc_off_text">Соединения и туннели, идущие через эту службу, оборвутся. Включить её снова можно отсюда.</string>
     <string name="svc_off_lockout_text">Телефон ходит на %1$s через сеть этой самой службы (%2$s). После выключения связь пропадёт, и включить службу отсюда будет НЕЛЬЗЯ - только с консоли машины или по другому адресу.\n\nТочно выключить?</string>
     <string name="turn_off">Выключить</string>
+    <string name="turn_on">Включить</string>
+    <string name="svc_on_title">Включить %1$s?</string>
+    <string name="svc_on_text">Служба будет запущена на этой боевой машине.</string>
+    <string name="ctr_start_text">Запустить контейнер %1$s на %2$s?</string>
+    <string name="prod_badge">PROD</string>
+    <string name="prod_warning">БОЕВАЯ МАШИНА (PRODUCTION) · %1$s</string>
+    <string name="prod_type">Введите «%1$s» для подтверждения</string>
+    <string name="f_prod">Боевая машина</string>
+    <string name="f_prod_hint">Помечается PROD; рискованные действия просят ввести имя машины.</string>
     <string name="ctr_start">Запустить</string>
     <string name="ctr_stop">Остановить</string>
     <string name="ctr_restart">Перезапустить</string>

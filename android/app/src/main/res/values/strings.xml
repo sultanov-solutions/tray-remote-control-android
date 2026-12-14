@@ -20,6 +20,7 @@
     <string name="sec_system">System</string>
     <string name="sec_services">Services</string>
     <string name="sec_containers">Docker containers</string>
+    <string name="f_conn_ip">Connected to</string>
     <string name="f_host">Host</string>
     <string name="f_os">OS</string>
     <string name="f_uptime">Uptime</string>
@@ -135,6 +136,15 @@
     <string name="svc_off_text">Connections and tunnels that go through this service will drop. You can turn it back on from here.</string>
     <string name="svc_off_lockout_text">The phone reaches %1$s through the network of this very service (%2$s). After it is turned off the connection will be lost, and you will NOT be able to turn it back on from here - only from the machine\'s console or via another address.\n\nReally turn it off?</string>
     <string name="turn_off">Turn off</string>
+    <string name="turn_on">Turn on</string>
+    <string name="svc_on_title">Turn on %1$s?</string>
+    <string name="svc_on_text">The service will be started on this production machine.</string>
+    <string name="ctr_start_text">Start container %1$s on %2$s?</string>
+    <string name="prod_badge">PROD</string>
+    <string name="prod_warning">PRODUCTION · %1$s</string>
+    <string name="prod_type">Type “%1$s” to confirm</string>
+    <string name="f_prod">Production machine</string>
+    <string name="f_prod_hint">Marked PROD; risky actions ask to type the machine name.</string>
     <string name="ctr_start">Start</string>
     <string name="ctr_stop">Stop</string>
     <string name="ctr_restart">Restart</string>

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- Machine screen: the address the SSH connection arrived at ("Connected to").
+- Production machines (`"prod": true`, or the switch in machine settings): a red PROD badge, and risky actions on them ask to type the machine name.
+
+### Changed
+
+- trc-core pinned by tag `core-v0.6.0`.
+
 ## [0.2.0] - 2026-12-13
 
 Self-update, the TRC β app for nightly builds, pod console and files, all pods of a cluster with filters, machine groups.

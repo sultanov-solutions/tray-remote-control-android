@@ -20,7 +20,7 @@ cli = ["uniffi/cli"]
 
 [dependencies]
 # Общая логика трея и телефона (настройки, опрос, тексты, файлы, кластеры, перенос по QR)
-shared = { package = "trc-core", git = "https://github.com/sultanov-solutions/trc-core", tag = "core-v0.2.0" }
+shared = { package = "trc-core", git = "https://github.com/sultanov-solutions/trc-core", tag = "core-v0.6.0" }
 uniffi = "0.33"
 serde_json = { version = "1", features = ["preserve_order"] }
 # Криптографию берём на ring, а не на aws-lc-rs (умолчание russh): aws-lc-rs тянет C-код и cmake для

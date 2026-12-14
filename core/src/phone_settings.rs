@@ -91,6 +91,8 @@ pub struct MachineEdit {
     pub user: String,
     pub jump: String,
     pub key: String,
+    /// Боевая машина (`"prod": true`); false - ключ удаляется.
+    pub prod: bool,
 }
 
 #[derive(Debug, uniffi::Error)]
@@ -119,7 +121,7 @@ pub fn machine_get(text: String, id: String) -> MachineEdit {
     let m = root.get("machines").and_then(|ms| ms.get(&id)).unwrap_or(&null);
     let port = m.get("port").and_then(|p| p.as_u64().or_else(|| p.as_str().and_then(|s| s.trim().parse().ok()))).and_then(|p| u16::try_from(p).ok()).unwrap_or(22);
     let s = |k| str_of(m, k).to_string();
-    MachineEdit { id, label: s("label"), group: s("group"), host: s("host"), port, user: s("user"), jump: s("jump"), key: s("identity") }
+    MachineEdit { id, label: s("label"), group: s("group"), host: s("host"), port, user: s("user"), jump: s("jump"), key: s("identity"), prod: m.get("prod").and_then(Value::as_bool).unwrap_or(false) }
 }
 
 /// Создаёт (`old_id` пуст) или правит машину; допускается переименование (ссылки `jump` других машин
@@ -159,6 +161,7 @@ pub fn machine_put(text: String, old_id: Option<String>, edit: MachineEdit) -> R
     set("port", (edit.port != 22).then(|| json!(edit.port)));
     set("jump", nonempty(&edit.jump));
     set("identity", nonempty(&key));
+    set("prod", edit.prod.then(|| json!(true)));
     // порядок машин сохраняется; при переименовании пересобираем раздел
     let renamed = old_id.as_deref().filter(|o| *o != id);
     let mut out = Map::new();
@@ -335,12 +338,21 @@ mod tests {
         assert_eq!(e.group, "Prod");
         let t = machine_put(t, Some("web2".into()), MachineEdit { group: String::new(), ..e }).unwrap();
         assert!(v(&t)["machines"]["web2"].get("group").is_none());
+        // боевая машина: пишется true, false убирает ключ
+        assert!(!machine_get(t.clone(), "web2".into()).prod);
+        let e = machine_get(t.clone(), "web2".into());
+        let t = machine_put(t, Some("web2".into()), MachineEdit { prod: true, ..e }).unwrap();
+        assert_eq!(v(&t)["machines"]["web2"]["prod"], true);
+        let e = machine_get(t.clone(), "web2".into());
+        assert!(e.prod);
+        let t = machine_put(t, Some("web2".into()), MachineEdit { prod: false, ..e }).unwrap();
+        assert!(v(&t)["machines"]["web2"].get("prod").is_none());
     }
 
     #[test]
     fn put_create_and_errors() {
         crate::lang::pin("en");
-        let new = |id: &str, host: &str| MachineEdit { id: id.into(), label: "N".into(), group: String::new(), host: host.into(), port: 22, user: "u".into(), jump: String::new(), key: String::new() };
+        let new = |id: &str, host: &str| MachineEdit { id: id.into(), label: "N".into(), group: String::new(), host: host.into(), port: 22, user: "u".into(), jump: String::new(), key: String::new(), prod: false };
         let t = machine_put(PHONE.into(), None, new("n1", "10.0.0.9")).unwrap();
         assert_eq!(v(&t)["machines"]["n1"]["host"], "10.0.0.9");
         for (old, e) in [(None, new("web", "10.0.0.9")), (None, new("bad name", "10.0.0.9")), (None, new("n2", "bad host!")), (Some("nope".to_string()), new("n2", "10.0.0.9")), (Some("db".to_string()), new("web", "10.0.0.9"))] {

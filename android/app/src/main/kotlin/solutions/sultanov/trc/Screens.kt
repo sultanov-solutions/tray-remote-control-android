@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -108,7 +110,7 @@ fun MachinesScreen(vm: MainViewModel, onOpen: (String) -> Unit, onCluster: (Stri
                                 val ms = byGroup[g] ?: return@forEach
                                 if (g.isNotEmpty()) item(key = "g:$g") { Text(g, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)) }
                                 items(ms, key = { it.id }) { m ->
-                                    MachineRow(m.label, s.rows[m.id] ?: Row.Polling, { onEdit(m.id) }) { onOpen(m.id) }
+                                    MachineRow(m.label, m.prod, s.rows[m.id] ?: Row.Polling, { onEdit(m.id) }) { onOpen(m.id) }
                                     HorizontalDivider()
                                 }
                             }
@@ -154,7 +156,7 @@ private fun rowError(row: Row): String? = when (row) {
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-private fun MachineRow(label: String, row: Row, onLong: () -> Unit, onClick: () -> Unit) {
+private fun MachineRow(label: String, prod: Boolean, row: Row, onLong: () -> Unit, onClick: () -> Unit) {
     val err = rowError(row)
     val dot = when {
         err != null -> MaterialTheme.colorScheme.error
@@ -165,7 +167,10 @@ private fun MachineRow(label: String, row: Row, onLong: () -> Unit, onClick: () 
         Box(Modifier.size(12.dp).background(dot, CircleShape))
         Spacer(Modifier.width(16.dp))
         Column {
-            Text(label, style = MaterialTheme.typography.titleMedium)
+            LRow(verticalAlignment = Alignment.CenterVertically) {
+                Text(label, style = MaterialTheme.typography.titleMedium)
+                if (prod) ProdBadge()
+            }
             when {
                 err != null -> Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 row is Row.Online -> Text(listOf(row.r.hostName, row.r.os).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
@@ -174,17 +179,44 @@ private fun MachineRow(label: String, row: Row, onLong: () -> Unit, onClick: () 
     }
 }
 
+/** Красная метка боевой машины. */
+@Composable
+internal fun ProdBadge() = Text(stringResource(R.string.prod_badge), color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 8.dp).background(MaterialTheme.colorScheme.error, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+
+/** Подтверждение. `prod` - подпись боевой машины (null - обычная): тогда сверху красное «PRODUCTION» и кнопка работает, только когда набрано имя машины или её первое слово. */
+@Composable
+internal fun ConfirmDialog(title: String, text: String, button: String, danger: Boolean, prod: String?, onOk: () -> Unit, onCancel: () -> Unit) {
+    var typed by remember { mutableStateOf("") }
+    val t = typed.trim()
+    val match = prod == null || t.isNotEmpty() && (t.equals(prod.trim(), true) || t.equals(prod.trim().substringBefore(' '), true))
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (prod != null) Text(stringResource(R.string.prod_warning, prod), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
+                Text(text)
+                if (prod != null) OutlinedTextField(typed, { typed = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.prod_type, prod.trim().substringBefore(' '))) }, singleLine = true)
+            }
+        },
+        confirmButton = { TextButton(onOk, enabled = match) { Text(button, color = if (danger || prod != null) MaterialTheme.colorScheme.error else Color.Unspecified) } },
+        dismissButton = { TextButton(onCancel) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
 /** Вопрос перед действием: заголовок, текст, подпись кнопки; `danger` красит кнопку. */
 private class Ask(val title: String, val text: String, val button: String, val danger: Boolean = false, val onOk: () -> Unit)
 
 /** Что экран умеет делать на машине; всё идёт через `MainViewModel`, пока на машине занято другое - кнопки отключены. */
-private class Acts(val busy: String?, val ask: (Ask) -> Unit, val service: (String, Boolean) -> Unit, val terminal: (kind: String, arg: String) -> Unit, val container: (String, ContainerOp) -> Unit, val files: (container: String) -> Unit)
+private class Acts(val busy: String?, val prod: Boolean, val ask: (Ask) -> Unit, val service: (String, Boolean) -> Unit, val terminal: (kind: String, arg: String) -> Unit, val container: (String, ContainerOp) -> Unit, val files: (container: String) -> Unit)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MachineScreen(vm: MainViewModel, id: String, onEdit: () -> Unit, onTerminal: (kind: String, arg: String) -> Unit, onFiles: (container: String) -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
-    val label = s.machines.firstOrNull { it.id == id }?.label ?: id
+    val info = s.machines.firstOrNull { it.id == id }
+    val label = info?.label ?: id
+    val prod = info?.prod == true
     val row = s.rows[id] ?: Row.Polling
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -198,13 +230,7 @@ fun MachineScreen(vm: MainViewModel, id: String, onEdit: () -> Unit, onTerminal:
         scope.launch { if (snack.showSnackbar(n.text, outputLabel.takeIf { n.output.isNotBlank() }, duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) output = n }
     }
     ask?.let { a ->
-        AlertDialog(
-            onDismissRequest = { ask = null },
-            title = { Text(a.title) },
-            text = { Text(a.text) },
-            confirmButton = { TextButton({ ask = null; a.onOk() }) { Text(a.button, color = if (a.danger) MaterialTheme.colorScheme.error else Color.Unspecified) } },
-            dismissButton = { TextButton({ ask = null }) { Text(stringResource(R.string.cancel)) } },
-        )
+        ConfirmDialog(a.title, a.text, a.button, a.danger, label.takeIf { prod }, { ask = null; a.onOk() }) { ask = null }
     }
     output?.let { n ->
         AlertDialog(
@@ -215,13 +241,13 @@ fun MachineScreen(vm: MainViewModel, id: String, onEdit: () -> Unit, onTerminal:
         )
     }
     Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = {
-        TopAppBar(title = { Text(label) }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } }, actions = {
+        TopAppBar(title = { LRow(verticalAlignment = Alignment.CenterVertically) { Text(label); if (prod) ProdBadge() } }, navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } }, actions = {
             IconButton(onEdit) { Icon(Icons.Default.Settings, stringResource(R.string.machine_settings)) }
         })
     }) { pad ->
         val err = rowError(row)
         val machineActions = remember(s.settings, id) { vm.actionsOf(id) }
-        val acts = Acts(s.busy[id], { ask = it }, { svc, on -> vm.setService(id, svc, on) }, onTerminal, { name, op -> vm.containerOp(id, name, op) }, onFiles)
+        val acts = Acts(s.busy[id], prod, { ask = it }, { svc, on -> vm.setService(id, svc, on) }, onTerminal, { name, op -> vm.containerOp(id, name, op) }, onFiles)
         PullToRefreshBox(row is Row.Polling, { vm.poll(id) }, Modifier.padding(pad).fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (err != null) item { Text(err, color = MaterialTheme.colorScheme.error) }
@@ -241,6 +267,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.details(r: PollResult
     item { Button({ acts.files("") }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.files)) } }
     item { Header(R.string.sec_system) }
     item { Fact(R.string.f_host, r.hostName) }
+    if (r.connIp.isNotBlank()) item { Fact(R.string.f_conn_ip, r.connIp) }
     item { Fact(R.string.f_os, r.os) }
     r.uptimeS?.let { item { Fact(R.string.f_uptime, fmtUptime(it)) } }
     if (r.cpus > 0u) item { Fact(R.string.f_cpus, r.cpus.toString()) }
@@ -256,10 +283,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.details(r: PollResult
             val title = stringResource(R.string.svc_off_title, svc.name)
             val text = if (lockout) stringResource(R.string.svc_off_lockout_text, machine, iface) else stringResource(R.string.svc_off_text)
             val off = stringResource(R.string.turn_off)
+            val onTitle = stringResource(R.string.svc_on_title, svc.name)
+            val onText = stringResource(R.string.svc_on_text)
+            val turnOn = stringResource(R.string.turn_on)
             ActionRow(svc.name, svcState(svc.state), acts.busy == "svc:${svc.id}") {
                 Switch(on, { want ->
-                    // подтверждение только при выключении, как в трее
-                    if (want) acts.service(svc.id, true) else acts.ask(Ask(title, text, off, lockout) { acts.service(svc.id, false) })
+                    // подтверждение при выключении, как в трее; включение - только на боевой машине
+                    if (want) { if (acts.prod) acts.ask(Ask(onTitle, onText, turnOn) { acts.service(svc.id, true) }) else acts.service(svc.id, true) } else acts.ask(Ask(title, text, off, lockout) { acts.service(svc.id, false) })
                 }, enabled = acts.busy == null)
             }
         }
@@ -284,6 +314,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.details(r: PollResult
             val (start, stop, restart) = Triple(stringResource(R.string.ctr_start), stringResource(R.string.ctr_stop), stringResource(R.string.ctr_restart))
             val console = stringResource(R.string.ctr_console)
             val files = stringResource(R.string.files)
+            val startText = stringResource(R.string.ctr_start_text, c.name, machine)
             val free = acts.busy == null
             ActionRow(c.name, c.state, acts.busy == "ctr:${c.id}") {
                 IconButton({ menu = true }, enabled = free) { Icon(Icons.Default.MoreVert, stringResource(R.string.ctr_actions)) }
@@ -291,7 +322,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.details(r: PollResult
                     // доступность пунктов как в трее
                     DropdownMenuItem({ Text(console) }, { menu = false; acts.terminal("console", c.id) }, enabled = c.state == "running")
                     DropdownMenuItem({ Text(files) }, { menu = false; acts.files(c.id) })
-                    DropdownMenuItem({ Text(start) }, { menu = false; acts.container(c.id, ContainerOp.START) }, enabled = c.state != "running")
+                    DropdownMenuItem({ Text(start) }, { menu = false; if (acts.prod) acts.ask(Ask(start, startText, start) { acts.container(c.id, ContainerOp.START) }) else acts.container(c.id, ContainerOp.START) }, enabled = c.state != "running")
                     DropdownMenuItem({ Text(stop) }, { menu = false; acts.ask(Ask(stop, stopText, stop) { acts.container(c.id, ContainerOp.STOP) }) }, enabled = c.state != "exited" && c.state != "created")
                     DropdownMenuItem({ Text(restart) }, { menu = false; acts.ask(Ask(restart, restartText, restart) { acts.container(c.id, ContainerOp.RESTART) }) }, enabled = c.state == "running")
                 }

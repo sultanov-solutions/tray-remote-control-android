@@ -2260,8 +2260,8 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "trc-core"
-version = "0.2.0"
-source = "git+https://github.com/sultanov-solutions/trc-core?tag=core-v0.2.0#93996e2fe5dedef51d44e616526db1df81536976"
+version = "0.6.0"
+source = "git+https://github.com/sultanov-solutions/trc-core?tag=core-v0.6.0#b361b5978dc39f8c2d2d347484546fc9d93a38ab"
 dependencies = [
  "aes-gcm",
  "argon2",

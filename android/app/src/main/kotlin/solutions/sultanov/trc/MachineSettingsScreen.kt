@@ -2,6 +2,7 @@ package solutions.sultanov.trc
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row as LRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,6 +23,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -30,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -62,7 +65,7 @@ internal fun Pick(label: String, shown: String, options: List<Pair<String, Strin
 @Composable
 fun MachineSettingsScreen(vm: MainViewModel, id: String?, onDeleted: () -> Unit, onBack: () -> Unit) {
     val s by vm.state.collectAsState()
-    val start = remember(id) { if (id == null) MachineEdit("", "", "", "", 22u, "", "", "") else vm.machineEdit(id) }
+    val start = remember(id) { if (id == null) MachineEdit("", "", "", "", 22u, "", "", "", false) else vm.machineEdit(id) }
     var name by remember(id) { mutableStateOf(start.id) }
     var label by remember(id) { mutableStateOf(start.label) }
     var group by remember(id) { mutableStateOf(start.group) }
@@ -71,6 +74,7 @@ fun MachineSettingsScreen(vm: MainViewModel, id: String?, onDeleted: () -> Unit,
     var user by remember(id) { mutableStateOf(start.user) }
     var jump by remember(id) { mutableStateOf(start.jump) }
     var key by remember(id) { mutableStateOf(start.key) }
+    var prod by remember(id) { mutableStateOf(start.prod) }
     var error by remember(id) { mutableStateOf<String?>(null) }
     var confirm by remember { mutableStateOf(false) }
     val auto = stringResource(R.string.key_auto)
@@ -97,9 +101,16 @@ fun MachineSettingsScreen(vm: MainViewModel, id: String?, onDeleted: () -> Unit,
             OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.f_user)) }, singleLine = true)
             Pick(stringResource(R.string.f_jump), jump.ifEmpty { direct }, listOf("" to direct) + s.machines.filter { it.id != id }.map { it.id to it.id }) { jump = it }
             Pick(stringResource(R.string.f_key), key.ifEmpty { auto }, listOf("" to auto) + vm.keyNames().map { it to it }) { key = it }
+            LRow(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.f_prod))
+                    Text(stringResource(R.string.f_prod_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(prod, { prod = it })
+            }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button({
-                error = vm.saveMachine(id, MachineEdit(name, label, group, host, (port.toIntOrNull() ?: 0).coerceAtMost(65535).toUShort(), user, jump, key))
+                error = vm.saveMachine(id, MachineEdit(name, label, group, host, (port.toIntOrNull() ?: 0).coerceAtMost(65535).toUShort(), user, jump, key, prod))
                 if (error == null) onBack()
             }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.save)) }
             if (id != null) {

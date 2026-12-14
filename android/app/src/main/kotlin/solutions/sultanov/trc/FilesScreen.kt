@@ -171,6 +171,8 @@ fun FilesScreen(vm: MainViewModel, id: String, container: String, pod: String, o
     val ctx = LocalContext.current
     val s by vm.state.collectAsState()
     val isPod = pod.isNotEmpty()
+    // подпись боевой машины (у кластера и обычной машины null): удаление и замена файла спрашивают строже
+    val prodLabel = s.machines.firstOrNull { it.id == id && it.prod }?.label
     val label = s.machines.firstOrNull { it.id == id }?.label ?: s.clusters.firstOrNull { it.id == id }?.label ?: id
     /** Зовётся внутри `core {}`: kubeconfig пода расшифровывается на один вызов. */
     fun target(): FilesTarget = when {
@@ -334,13 +336,8 @@ fun FilesScreen(vm: MainViewModel, id: String, container: String, pod: String, o
     }
     delete?.let { e ->
         val dir = e.kind == FileKind.DIR
-        AlertDialog(
-            onDismissRequest = { delete = null },
-            title = { Text(stringResource(R.string.files_delete_title)) },
-            text = { Text(stringResource(if (dir) R.string.files_delete_folder_text else R.string.files_delete_file_text, e.name, here)) },
-            confirmButton = { TextButton({ delete = null; act { l -> filesDelete(l.settings, id, target(), l.keys, l.defaultKey, l.signer, l.fingerprints, here, e.name, dir) } }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton({ delete = null }) { Text(stringResource(R.string.cancel)) } },
-        )
+        ConfirmDialog(stringResource(R.string.files_delete_title), stringResource(if (dir) R.string.files_delete_folder_text else R.string.files_delete_file_text, e.name, here), stringResource(R.string.delete), true, prodLabel,
+            { delete = null; act { l -> filesDelete(l.settings, id, target(), l.keys, l.defaultKey, l.signer, l.fingerprints, here, e.name, dir) } }) { delete = null }
     }
     rename?.let { e -> NameDialog(R.string.files_rename, e.name, { rename = null }) { n -> rename = null; act { l -> filesRename(l.settings, id, target(), l.keys, l.defaultKey, l.signer, l.fingerprints, here, e.name, n) } } }
     if (mkdir) NameDialog(R.string.files_new_folder, "", { mkdir = false }) { n -> mkdir = false; act { l -> filesMkdir(l.settings, id, target(), l.keys, l.defaultKey, l.signer, l.fingerprints, here, n) } }
@@ -351,13 +348,8 @@ fun FilesScreen(vm: MainViewModel, id: String, container: String, pod: String, o
             toUpload = emptyList()
             startUpload(u)
         } else {
-            AlertDialog(
-                onDismissRequest = { toUpload = emptyList() },
-                title = { Text(stringResource(R.string.files_overwrite_title)) },
-                text = { Text(stringResource(R.string.files_replace_text, clash.joinToString(", "))) },
-                confirmButton = { TextButton({ val u = toUpload; toUpload = emptyList(); startUpload(u) }) { Text(stringResource(R.string.files_replace)) } },
-                dismissButton = { TextButton({ toUpload = emptyList() }) { Text(stringResource(R.string.cancel)) } },
-            )
+            ConfirmDialog(stringResource(R.string.files_overwrite_title), stringResource(R.string.files_replace_text, clash.joinToString(", ")), stringResource(R.string.files_replace), false, prodLabel,
+                { val u = toUpload; toUpload = emptyList(); startUpload(u) }) { toUpload = emptyList() }
         }
     }
     transfer?.let { t ->

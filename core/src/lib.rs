@@ -36,6 +36,8 @@ pub struct MachineInfo {
     /// Группа из настроек; пусто - без группы.
     pub group: String,
     pub local: bool,
+    /// Боевая машина: действия на ней подтверждаются строже, в списке стоит метка PROD.
+    pub prod: bool,
 }
 
 /// Кластер Kubernetes из настроек для списка на экране.
@@ -66,7 +68,7 @@ pub fn parse_settings(text: String) -> SettingsSummary {
     // несуществующую машину `kube_api` сам отвергает в строке кластера
     let clusters = config::Config::from_text(&text).clusters.into_iter().map(|k| ClusterInfo { via: via_label(&k.via), id: k.id, label: k.label, context: k.context }).collect();
     SettingsSummary {
-        machines: c.machines.into_iter().map(|m| MachineInfo { id: m.id, label: m.label, group: m.group, local: m.local }).collect(),
+        machines: c.machines.into_iter().map(|m| MachineInfo { id: m.id, label: m.label, group: m.group, local: m.local, prod: m.prod }).collect(),
         clusters,
         problems: c.problems,
     }
@@ -106,6 +108,8 @@ pub struct PollResult {
     pub containers: Vec<NamedState>,
     /// Интерфейс, по которому телефон дошёл до машины (как у трея): выключение его службы оборвёт связь.
     pub via_iface: String,
+    /// Адрес машины, на который пришло SSH-соединение (как его видит сама машина); пусто - не известен.
+    pub conn_ip: String,
 }
 
 /// Ключ телефона для входа. Закрытая часть аппаратного ключа ядру недоступна: оно знает только открытую.
@@ -167,7 +171,7 @@ pub fn public_key_of(pem: String, passphrase: Option<String>) -> Result<PublicKe
 
 /// Машина «недоступна» с причиной.
 fn offline(error: String) -> PollResult {
-    PollResult { online: false, error, host_name: String::new(), os: String::new(), cpus: 0, load1: 0.0, has_load: false, uptime_s: None, mem_gb: 0.0, mem_free_gb: 0.0, disk_gb: 0.0, disk_free_gb: 0.0, services: vec![], containers: vec![], via_iface: String::new() }
+    PollResult { online: false, error, host_name: String::new(), os: String::new(), cpus: 0, load1: 0.0, has_load: false, uptime_s: None, mem_gb: 0.0, mem_free_gb: 0.0, disk_gb: 0.0, disk_free_gb: 0.0, services: vec![], containers: vec![], via_iface: String::new(), conn_ip: String::new() }
 }
 
 /// Опрашивает машину `machine_id` из настроек. `fingerprints`: отпечатки ключей хостов по ключу
@@ -190,7 +194,7 @@ pub fn poll(settings_text: String, machine_id: String, keys: Vec<PhoneKey>, defa
     };
     let services = m.services.iter().filter_map(|s| st.services.get(&s.id).map(|v| NamedState { id: s.id.clone(), name: s.label.clone(), state: format!("{:?}", v.state).to_lowercase() })).collect();
     let containers = st.containers.iter().flatten().map(|c| NamedState { id: c.name.clone(), name: c.name.clone(), state: c.state.clone() }).collect();
-    Ok(PollResult { online: true, error: String::new(), host_name: st.name, os: st.os, cpus: st.cpus, load1: st.load1, has_load: st.has_load, uptime_s: st.uptime_s, mem_gb: st.mem_gb, mem_free_gb: st.mem_free_gb, disk_gb: st.disk_gb, disk_free_gb: st.disk_free_gb, services, containers, via_iface: st.via_iface })
+    Ok(PollResult { online: true, error: String::new(), host_name: st.name, os: st.os, cpus: st.cpus, load1: st.load1, has_load: st.has_load, uptime_s: st.uptime_s, mem_gb: st.mem_gb, mem_free_gb: st.mem_free_gb, disk_gb: st.disk_gb, disk_free_gb: st.disk_free_gb, services, containers, via_iface: st.via_iface, conn_ip: st.conn_ip })
 }
 
 /// Машина из настроек по id (без `local`: на телефоне такой нет).
